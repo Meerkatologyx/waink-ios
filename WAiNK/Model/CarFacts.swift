@@ -143,16 +143,19 @@ enum CarFacts {
         let era = decade.isEmpty ? stage : "\(decade) \(stage)"
 
         // Value.
-        let baseNew = [17_000.0, 27_000, 45_000, 90_000, 260_000][tier]
+        let baseNews: [Double] = [17_000, 27_000, 45_000, 90_000, 260_000]
+        let baseNew = baseNews[tier]
         let bodyMult: [String: Double] = ["SUV": 1.15, "TRUCK": 1.1, "VAN": 1.05, "SPORT": 1.3, "MUSCLE": 1.1,
                                           "SUPER": 1.6, "COMPACT": 0.8, "CONVERTIBLE": 1.1, "COUPE": 1.0]
         var value = baseNew * (bodyMult[body] ?? 1)
         value *= max(0.06, pow(0.86, Double(age)))
         if age >= 30 {
-            let collectible = ["MUSCLE": 2.2, "SPORT": 1.8, "SUPER": 1.5, "CONVERTIBLE": 1.5][body] ?? 1.0
+            let collectibles: [String: Double] = ["MUSCLE": 2.2, "SPORT": 1.8, "SUPER": 1.5, "CONVERTIBLE": 1.5]
+            let collectible = collectibles[body] ?? 1.0
             value = max(value, baseNew * 0.16 * collectible)
         }
-        let condMult = ["SCRAP": 0.35, "POOR": 0.7, "AVERAGE": 1.0, "GOOD": 1.15, "TOP": 1.35][condition] ?? 1
+        let condMults: [String: Double] = ["SCRAP": 0.35, "POOR": 0.7, "AVERAGE": 1.0, "GOOD": 1.15, "TOP": 1.35]
+        let condMult = condMults[condition] ?? 1.0
         let sell = round5(value * Double.random(in: 0.08...0.14, using: &rng) * condMult)
 
         let feeRange: [ClosedRange<Double>] = [700...3_500, 1_400...7_000, 3_000...15_000, 15_000...45_000, 40_000...90_000]
@@ -165,12 +168,13 @@ enum CarFacts {
         let speedBase: [String: Double] = ["SEDAN": 50, "COMPACT": 42, "SUV": 45, "TRUCK": 44, "VAN": 36,
                                            "WAGON": 46, "COUPE": 56, "CONVERTIBLE": 56, "SPORT": 76,
                                            "MUSCLE": 72, "SUPER": 92]
-        let tierBonus = [-6.0, 0, 6, 10, 16][tier]
+        let tierBonuses: [Double] = [-6, 0, 6, 10, 16]
+        let tierBonus = tierBonuses[tier]
         let yearBonus = min(8, max(-12, Double(year > 1900 ? year - 1995 : 0) * 0.3))
         func jitter() -> Double { Double.random(in: -5...5, using: &seeded) }
         let speed = (speedBase[body] ?? 50) + tierBonus + yearBonus + jitter()
         let accel = speed + (body == "TRUCK" || body == "VAN" ? -6 : 2) + jitter()
-        let asphalt: Double = {
+        let asphalt: Double = { () -> Double in
             switch body {
             case "SUPER": return 90
             case "SPORT": return 78
@@ -181,7 +185,7 @@ enum CarFacts {
             default: return 50
             }
         }() + tierBonus + yearBonus * 0.5 + jitter()
-        let offroad: Double = {
+        let offroad: Double = { () -> Double in
             switch body {
             case "SUV": return 72
             case "TRUCK": return 70
@@ -191,7 +195,7 @@ enum CarFacts {
             default: return 30
             }
         }() + jitter()
-        let strength: Double = {
+        let strength: Double = { () -> Double in
             switch body {
             case "TRUCK": return 82
             case "SUV": return 74
@@ -204,11 +208,13 @@ enum CarFacts {
         }() + (age > 35 ? 8 : 0) + jitter()
 
         // Seats and storage.
-        let seats: Int = ["SEDAN": 5, "COMPACT": 4, "COUPE": 4, "CONVERTIBLE": 2, "SPORT": 2, "SUPER": 2,
-                          "MUSCLE": 4, "SUV": tier >= 2 ? 7 : 5, "TRUCK": 3, "VAN": 7, "WAGON": 5][body] ?? 4
-        let storage: String = ["COMPACT": "SMALL", "SEDAN": "MEDIUM", "COUPE": "SMALL", "CONVERTIBLE": "SMALL",
+        let seatTable: [String: Int] = ["SEDAN": 5, "COMPACT": 4, "COUPE": 4, "CONVERTIBLE": 2, "SPORT": 2, "SUPER": 2,
+                          "MUSCLE": 4, "SUV": tier >= 2 ? 7 : 5, "TRUCK": 3, "VAN": 7, "WAGON": 5]
+        let seats = seatTable[body] ?? 4
+        let storageTable: [String: String] = ["COMPACT": "SMALL", "SEDAN": "MEDIUM", "COUPE": "SMALL", "CONVERTIBLE": "SMALL",
                                "SPORT": "SMALL", "SUPER": "NONE", "MUSCLE": "MEDIUM", "SUV": "LARGE",
-                               "TRUCK": "HUGE", "VAN": "HUGE", "WAGON": "LARGE"][body] ?? "MEDIUM"
+                               "TRUCK": "HUGE", "VAN": "HUGE", "WAGON": "LARGE"]
+        let storage = storageTable[body] ?? "MEDIUM"
 
         // Specialist.
         var specialist = "NONE"
@@ -218,8 +224,10 @@ enum CarFacts {
             specialist = "LOWRIDERS"
         }
 
-        let keylessFrom = [2016, 2013, 2006, 2005, 2004][tier]
-        let tierName = ["ECONOMY", "STANDARD", "PREMIUM", "LUXURY", "EXOTIC"][tier]
+        let keylessYears: [Int] = [2016, 2013, 2006, 2005, 2004]
+        let keylessFrom = keylessYears[tier]
+        let tierNames: [String] = ["ECONOMY", "STANDARD", "PREMIUM", "LUXURY", "EXOTIC"]
+        let tierName = tierNames[tier]
 
         return VehicleID(
             vehicleFound: true,
