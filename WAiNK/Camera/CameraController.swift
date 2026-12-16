@@ -123,18 +123,19 @@ final class CameraController: NSObject, ObservableObject, AVCaptureVideoDataOutp
     private static let vehicleWords: Set<String> = [
         "car", "cars", "automobile", "vehicle", "truck", "suv", "van", "minivan", "jeep", "limousine",
         "convertible", "sportscar", "racecar", "sedan", "coupe", "hatchback", "pickup", "taxi", "bus",
-        "motorcycle", "motorbike", "wheel", "tire", "tyre", "wagon", "roadster", "lowrider",
+        "motorcycle", "motorbike", "wheel", "tire", "tyre", "wagon", "roadster", "lowrider", "auto", "jeep", "hubcap",
+        "bumper", "grille", "headlight", "minibus", "cab",
     ]
 
     private func classify(_ pb: CVPixelBuffer) {
         let request = VNClassifyImageRequest()
         // Only look at the middle of the frame, where the reticle is.
-        request.regionOfInterest = CGRect(x: 0.08, y: 0.28, width: 0.84, height: 0.44)
+        request.regionOfInterest = CGRect(x: 0.0, y: 0.25, width: 1.0, height: 0.5)
         let handler = VNImageRequestHandler(cvPixelBuffer: pb, orientation: .up, options: [:])
         try? handler.perform([request])
         let results = request.results ?? []
         let found = results.contains { obs in
-            guard obs.confidence > 0.12 else { return false }
+            guard obs.confidence > 0.08 else { return false }
             let words = obs.identifier.lowercased().split(whereSeparator: { $0 == "_" || $0 == " " || $0 == "-" })
             return words.contains { Self.vehicleWords.contains(String($0)) }
         }

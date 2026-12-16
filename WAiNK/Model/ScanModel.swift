@@ -1,8 +1,9 @@
 import AVFoundation
+import Combine
 import SwiftUI
 import UIKit
 
-/// Drives one scan: hold -> petals close in while the car lights up -> burst -> Claude -> card.
+/// Drives one scan: hold -> petals close in while the car lights up -> burst -> identify -> card.
 ///
 /// Timings come from the game clip at 30 fps: brackets go solid, the flower fades in over
 /// about 0.1 s, the petals close in for about 0.8 s, hold closed for 0.3 s, then burst
@@ -13,13 +14,16 @@ final class ScanModel: ObservableObject {
         case idle, holding, burst, loading, card, failed
     }
 
+    /// The one camera the whole app uses (owned here so the screen and the scan share it).
     let camera = CameraController()
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var card: VehicleCard?
     @Published private(set) var message: String?
+    @Published private(set) var vehicleInView = false
+    @Published private(set) var cameraAuthorized: Bool?
 
-    // Reticle animation state (animated with withAnimation from here).
+    // Reticle animation state.
     @Published var flowerShown = false
     @Published var converge: CGFloat = 0
     @Published var burst: CGFloat = 0
@@ -36,37 +40,42 @@ final class ScanModel: ObservableObject {
 
     private var holdToken = UUID()
     private var masking = false
-    private var settings: AppSettings
-    private var garage: Garage
+    private var settings: AppSettings?
+    private var garage: Garage?
+    private var bag = Set<AnyCancellable>()
 
-    init(settings: AppSettings, garage: Garage) {
+    init() {
+        camera.$vehicleInView
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] inView in self?.vehicleChanged(inView) }
+            .store(in: &bag)
+        camera.$authorized
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] ok in self?.cameraAuthorized = ok }
+            .store(in: &bag)
+    }
+
+    func attach(settings: AppSettings, garage: Garage) {
         self.settings = settings
         self.garage = garage
     }
 
     var bracketsLocked: Bool {
         guard !bracketsFaint else { return false }
-        return phase == .holding || camera.vehicleInView
+        return phase == .holding || vehicleInView
     }
 
     // MARK: Touch
 
     func pressBegan() {
-        switch phase {
-        case .card, .failed:
-            return // a tap on the background dismisses; handled in pressEnded
-        case .idle:
-            break
-        default:
-            return
-        }
+        guard phase == .idle else { return } // card/failed: a tap dismisses, handled in pressEnded
         let token = UUID()
         holdToken = token
         phase = .holding
         message = nil
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
 
-        withAnimation(.easeOut(duration: 0.1)) { flowerShown = true }
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { flowerShown = true }
         withAnimation(.easeIn(duration: Self.holdTime)) { converge = 1 }
         withAnimation(.easeOut(duration: Self.holdTime)) {
             reveal = 1
@@ -84,12 +93,9 @@ final class ScanModel: ObservableObject {
 
     func pressEnded() {
         switch phase {
-        case .holding:
-            cancelHold()
-        case .card, .failed:
-            dismiss()
-        default:
-            break
+        case .holding: cancelHold()
+        case .card, .failed: dismiss()
+        default: break
         }
     }
 
@@ -101,7 +107,7 @@ final class ScanModel: ObservableObject {
             reveal = 0
             fillOpacity = 0
             edgeOpacity = 0
-            flowerShown = camera.vehicleInView
+            flowerShown = vehicleInView
         }
         clearMaskLater()
     }
@@ -158,24 +164,30 @@ final class ScanModel: ObservableObject {
             if self.phase == .burst { self.phase = .loading }
         }
 
-        let photo = camera.cgImage(from: pb, maxEdge: 1280).flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.8) }
         let thumb = camera.cgImage(from: pb, maxEdge: 480).flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.75) }
-        guard let photo else {
-            fail("Couldn't read the camera frame.", token: token)
-            return
-        }
-        let model = settings.model
+        let useClaude = settings?.useClaude ?? false
+        let claudeModel = settings?.model ?? .opus
+        let photo = useClaude
+            ? camera.cgImage(from: pb, maxEdge: 1280).flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.8) }
+            : nil
 
         Task { @MainActor in
             do {
-                let ident = try await ClaudeClient.identify(jpeg: photo, model: model)
+                let ident: VehicleID?
+                if useClaude {
+                    guard let photo else { throw CarRecognizer.Failure.modelMissing }
+                    let id = try await ClaudeClient.identify(jpeg: photo, model: claudeModel)
+                    ident = id.vehicleFound ? id : nil
+                } else {
+                    ident = try await CarRecognizer.shared.identify(pb).map(CarFacts.vehicle(from:))
+                }
                 guard self.holdToken == token else { return }
-                guard ident.vehicleFound else {
+                guard let ident else {
                     self.fail("NO VEHICLE FOUND", token: token)
                     return
                 }
                 let card = VehicleCard(scan: ident)
-                self.garage.add(card, thumbnail: thumb)
+                self.garage?.add(card, thumbnail: thumb)
                 self.show(card, token: token)
             } catch {
                 guard self.holdToken == token else { return }
@@ -242,15 +254,21 @@ final class ScanModel: ObservableObject {
             bracketsFaint = false
             converge = 0
             burst = 0
-            flowerShown = camera.vehicleInView
+            flowerShown = vehicleInView
         }
         clearMaskLater()
     }
 
-    /// Called when Vision's vehicle-in-view changes: the flower marks a car under the reticle.
-    func vehicleChanged(_ inView: Bool) {
+    /// The flower pops up while a car sits in the middle of the camera.
+    private func vehicleChanged(_ inView: Bool) {
+        vehicleInView = inView
         guard phase == .idle else { return }
-        withAnimation(.easeOut(duration: 0.15)) { flowerShown = inView }
+        if inView {
+            UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.6)
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { flowerShown = true }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) { flowerShown = false }
+        }
     }
 
     private func clearMaskLater() {

@@ -32,10 +32,15 @@ final class AppSettings: ObservableObject {
     @Published var parodyBrands: Bool {
         didSet { UserDefaults.standard.set(parodyBrands, forKey: "waink.parodyBrands") }
     }
+    /// Off by default: cars are identified on-device for free. On = Claude API (needs a paid key).
+    @Published var useClaude: Bool {
+        didSet { UserDefaults.standard.set(useClaude, forKey: "waink.useClaude") }
+    }
 
     init() {
         model = ClaudeModel(rawValue: UserDefaults.standard.string(forKey: "waink.model") ?? "") ?? .opus
         parodyBrands = UserDefaults.standard.bool(forKey: "waink.parodyBrands")
+        useClaude = UserDefaults.standard.bool(forKey: "waink.useClaude")
     }
 
     func setKey(_ key: String) {

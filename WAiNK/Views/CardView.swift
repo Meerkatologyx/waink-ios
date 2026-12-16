@@ -3,7 +3,7 @@ import UIKit
 
 /// The vehicle card, laid out from the in-game screenshot: a dark navy header with the make,
 /// "'YY MODEL" and a faint grey badge on the right, then a translucent grey body of rows.
-/// Pages (dots + R3, as in the game): details, performance, profile.
+/// Pages (dots above the card; swipe or tap them): details, performance, profile.
 struct CardView: View {
     let card: VehicleCard
     let parody: Bool
@@ -16,7 +16,8 @@ struct CardView: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
-            HStack(spacing: 10) {
+            // Page dots: tap to flip pages (or swipe the card).
+            Button { go(page + 1) } label: {
                 HStack(spacing: 7) {
                     ForEach(0..<pages, id: \.self) { i in
                         Circle()
@@ -25,20 +26,11 @@ struct CardView: View {
                             .shadow(color: .black.opacity(0.4), radius: 2)
                     }
                 }
-                Button { go(page + 1) } label: {
-                    ZStack {
-                        Circle().fill(Color.white)
-                        Circle().stroke(Color.black.opacity(0.85), lineWidth: 1.5).padding(2)
-                        Text("R3")
-                            .font(W.font(14))
-                            .foregroundStyle(.black)
-                            .baselineOffset(-1.5)
-                    }
-                    .frame(width: 32, height: 32)
-                    .shadow(color: .black.opacity(0.35), radius: 3)
-                }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
             VStack(spacing: 0) {
                 header

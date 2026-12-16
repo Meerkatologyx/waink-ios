@@ -7,7 +7,7 @@ struct WAiNKApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ScannerView(settings: settings, garage: garage)
+            ScannerView()
                 .environmentObject(settings)
                 .environmentObject(garage)
                 .preferredColorScheme(.dark)

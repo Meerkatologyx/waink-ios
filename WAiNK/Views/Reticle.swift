@@ -90,6 +90,7 @@ struct Reticle: View {
                 flower.stroke(Color.black.opacity(0.9), lineWidth: max(1.5, size.height * 0.024))
             }
             .shadow(color: .black.opacity(0.25), radius: 3)
+            .scaleEffect(flowerShown ? 1 : 0.35)
             .opacity(flowerShown ? 1 : 0)
         }
         .frame(width: size.width, height: size.height)

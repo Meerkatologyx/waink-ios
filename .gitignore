@@ -6,3 +6,5 @@ Payload/
 xcodebuild.log
 .DS_Store
 xcuserdata/
+model_work/
+WAiNK/ML/VehicleClassifier.mlpackage/

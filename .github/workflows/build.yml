@@ -17,6 +17,29 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
+      - name: Cache converted car model
+        id: mlcache
+        uses: actions/cache@v4
+        with:
+          path: WAiNK/ML/VehicleClassifier.mlpackage
+          key: vehicle-classifier-${{ hashFiles('scripts/convert_model.py') }}
+
+      - name: Set up Python
+        if: steps.mlcache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Convert car model to Core ML
+        if: steps.mlcache.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install --quiet "torch==2.4.1" "timm==1.0.9" "coremltools==8.1" "numpy==1.26.4"
+          python scripts/convert_model.py
+          du -sh WAiNK/ML/VehicleClassifier.mlpackage
+
+      - name: Check car model is present
+        run: test -f WAiNK/ML/VehicleClassifier.mlpackage/Manifest.json
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

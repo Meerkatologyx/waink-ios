@@ -10,19 +10,18 @@ A native SwiftUI car scanner modelled on the WAiNK phone app from GTA VI. You po
   - Meanwhile the car lights up in the app-icon rainbow: a rotating tint, a light sweep and a glowing outline, spreading out from the reticle.
   - The car is cut out by Vision's foreground instance mask (iOS 17).
   - Timings and petal geometry were measured frame by frame from gameplay footage.
-- **Identification.** The frozen frame is sent to Claude, which returns structured JSON: make, model, year, class, era, condition, stats and a fence price / registration fee.
-- **The card.** It follows the in-game layout: a navy header with the make, `'YY MODEL` and a faint grey badge, then ACCESS / SECURITY / TRACKER / SELL VALUE / COST TO REGISTER. Swipe or tap **R3** for two more pages: performance (speed, acceleration, handling, strength, rating) and profile (type, era, seats, storage, body condition, specialist).
+- **Identification (free, on-device).** The frozen frame runs through a neural network on the iPhone itself: an EfficientNet-B4 trained on VMMRdb, covering 8,949 make/model/year classes from 1913 to 2020 (model by Jordo23 on Hugging Face, MIT licence). The build converts it to Core ML. Two crops around the reticle are averaged, every year of a model is summed to pick the make and model, and the likeliest year is shown. The rest of the card (class, era, stats, fence price, registration fee, specialist) comes from offline brand, body and age tables. Optionally, Settings can switch to the Claude API (more accurate, any year, but needs a paid API key).
+- **The card.** It follows the in-game layout: a navy header with the make, `'YY MODEL` and a faint grey badge, then ACCESS / SECURITY / TRACKER / SELL VALUE / COST TO REGISTER. Swipe the card or tap the dots for two more pages: performance (speed, acceleration, handling, strength, rating) and profile (type, era, seats, storage, body condition, specialist).
   - ACCESS, SECURITY and TRACKER describe one particular parked car, which a photo can't show. They are rolled for each scan, weighted by the car's class and age.
   - Badges come from the open [car-logos-dataset](https://github.com/filippofilip95/car-logos-dataset).
 - **Garage.** Every scan is saved on the phone with a thumbnail. Tap the car counter to browse your scans.
 - **Settings.**
-  - Your Anthropic API key, which is stored in the iOS Keychain and never bundled in the app.
-  - The model: Claude Opus 5.5 (default), Sonnet 5.5 or Haiku 5.5.
+  - Recognition: On-device (free, default) or Claude API (paid key, stored in the iOS Keychain).
   - A "GTA brand names" toggle (Toyota → Karin, Ford → Vapid, …).
 
-## API key
+## Cost
 
-Each scan is one Claude API call billed to your Anthropic account. Create a key at console.anthropic.com → API Keys, then paste it in the app's Settings (the key/gear button at the top right).
+Free. Recognition runs offline on the phone. The optional Claude mode needs your own paid Anthropic API key (Claude Pro does not include API use).
 
 ## Building
 

@@ -66,26 +66,14 @@ struct WText: View {
     }
 }
 
-/// A small dark pill prompt, like the game's on-screen button hints.
+/// A small dark pill prompt, like the game's on-screen hints (without controller button names).
 struct PromptPill: View {
     let label: String
-    let glyph: String
 
     var body: some View {
-        HStack(spacing: 8) {
-            WText(label, size: 17)
-            ZStack {
-                Circle().fill(.white)
-                Text(glyph)
-                    .font(W.font(11))
-                    .foregroundStyle(.black)
-                    .baselineOffset(-1)
-            }
-            .frame(width: 24, height: 24)
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 6)
-        .padding(.vertical, 5)
-        .background(Capsule().fill(.black.opacity(0.45)))
+        WText(label, size: 18)
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+            .background(Capsule().fill(.black.opacity(0.45)))
     }
 }
