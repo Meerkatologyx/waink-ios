@@ -19,6 +19,15 @@ final class CameraController: NSObject, ObservableObject, AVCaptureVideoDataOutp
     @Published var authorized: Bool?
     /// True while Vision sees a vehicle in the middle of the frame.
     @Published var vehicleInView = false
+    /// Current zoom where 1 = main lens (0.5 = ultra-wide).
+    @Published var zoom: CGFloat = 1
+    @Published var minZoom: CGFloat = 1
+    @Published var maxZoom: CGFloat = 5
+    /// Lens buttons to show, e.g. [0.5, 1, 2, 5].
+    @Published var lensStops: [CGFloat] = [1, 2]
+
+    private var device: AVCaptureDevice?
+    private var wideFactor: CGFloat = 1
 
     private let sessionQueue = DispatchQueue(label: "waink.session")
     private let videoQueue = DispatchQueue(label: "waink.video")
@@ -65,9 +74,22 @@ final class CameraController: NSObject, ObservableObject, AVCaptureVideoDataOutp
         }
     }
 
+    /// The best back camera: a multi-lens "virtual" camera when the phone has one, so zooming
+    /// below 1x switches to the ultra-wide lens and zooming in switches to the telephoto.
+    private static func bestBackCamera() -> AVCaptureDevice? {
+        let order: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera,
+                                                    .builtInDualCamera, .builtInWideAngleCamera]
+        let found = AVCaptureDevice.DiscoverySession(deviceTypes: order, mediaType: .video, position: .back).devices
+        for type in order {
+            if let d = found.first(where: { $0.deviceType == type }) { return d }
+        }
+        return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+    }
+
     private func configure() {
-        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+        guard let device = Self.bestBackCamera(),
               let input = try? AVCaptureDeviceInput(device: device) else { return }
+        self.device = device
         session.beginConfiguration()
         if session.canSetSessionPreset(.hd1920x1080) {
             session.sessionPreset = .hd1920x1080
@@ -85,12 +107,62 @@ final class CameraController: NSObject, ObservableObject, AVCaptureVideoDataOutp
         }
         session.commitConfiguration()
 
+        // Zoom factor 1 on a virtual camera is its widest lens; the main ("1x") lens sits at the
+        // first switch-over factor when the phone has an ultra-wide.
+        let switchOvers = device.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+        let hasUltraWide = device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera
+        let wide = hasUltraWide ? (switchOvers.first ?? 1) : 1
+        wideFactor = wide
+
+        var stops: [CGFloat] = [1]
+        if hasUltraWide { stops.append(device.minAvailableVideoZoomFactor / wide) }
+        let teleSwitch: CGFloat? = {
+            switch device.deviceType {
+            case .builtInTripleCamera: return switchOvers.count > 1 ? switchOvers[1] : nil
+            case .builtInDualCamera: return switchOvers.first
+            default: return nil
+            }
+        }()
+        if let t = teleSwitch { stops.append((t / wide * 10).rounded() / 10) }
+        if !stops.contains(where: { $0 >= 1.9 && $0 <= 2.1 }) { stops.append(2) }
+        let maxDisplay = min(device.maxAvailableVideoZoomFactor / wide, 15)
+        let lensStops = Array(Set(stops.filter { $0 <= maxDisplay })).sorted()
+
         if (try? device.lockForConfiguration()) != nil {
             if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
             if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+            device.videoZoomFactor = max(device.minAvailableVideoZoomFactor, min(wide, device.maxAvailableVideoZoomFactor))
             device.unlockForConfiguration()
         }
+        DispatchQueue.main.async {
+            self.lensStops = lensStops
+            self.maxZoom = maxDisplay
+            self.minZoom = hasUltraWide ? device.minAvailableVideoZoomFactor / wide : 1
+            self.zoom = 1
+        }
         configured = true
+    }
+
+    // MARK: Zoom
+
+    /// Sets the zoom, where 1 is the main lens, 0.5 the ultra-wide and 2+ zoomed in.
+    func setZoom(_ display: CGFloat, animated: Bool) {
+        sessionQueue.async {
+            guard let device = self.device else { return }
+            let lo = device.minAvailableVideoZoomFactor
+            let hi = min(device.maxAvailableVideoZoomFactor, self.wideFactor * 15)
+            let factor = max(lo, min(hi, display * self.wideFactor))
+            guard (try? device.lockForConfiguration()) != nil else { return }
+            if animated {
+                device.ramp(toVideoZoomFactor: factor, withRate: 12)
+            } else {
+                device.cancelVideoZoomRamp()
+                device.videoZoomFactor = factor
+            }
+            device.unlockForConfiguration()
+            let shown = factor / self.wideFactor
+            DispatchQueue.main.async { self.zoom = shown }
+        }
     }
 
     // MARK: Frames

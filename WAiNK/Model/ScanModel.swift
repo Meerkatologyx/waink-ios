@@ -99,6 +99,11 @@ final class ScanModel: ObservableObject {
         }
     }
 
+    /// A pinch started: drop any hold that the first finger began.
+    func cancelHolding() {
+        if phase == .holding { cancelHold() }
+    }
+
     private func cancelHold() {
         holdToken = UUID()
         phase = .idle

@@ -79,10 +79,10 @@ struct Reticle: View {
             // Dark edge under the white stroke, as in the game.
             Brackets()
                 .stroke(Color.black.opacity(locked ? 0.45 : 0.15),
-                        style: StrokeStyle(lineWidth: locked ? 6 : 3.5, lineCap: .round, lineJoin: .round))
+                        style: StrokeStyle(lineWidth: locked ? 4.4 : 2.8, lineCap: .round, lineJoin: .round))
             Brackets()
                 .stroke(Color.white.opacity(locked ? 1 : 0.38),
-                        style: StrokeStyle(lineWidth: locked ? 3.6 : 2, lineCap: .round, lineJoin: .round))
+                        style: StrokeStyle(lineWidth: locked ? 2.6 : 1.5, lineCap: .round, lineJoin: .round))
 
             let flower = Flower(converge: converge, burst: burst, unit: size.height)
             ZStack {

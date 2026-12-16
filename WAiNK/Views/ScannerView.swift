@@ -7,6 +7,8 @@ struct ScannerView: View {
     @StateObject private var scan = ScanModel()
 
     @State private var pressing = false
+    @State private var didPinch = false
+    @State private var pinchStart: CGFloat?
     @State private var showGarage = false
     @State private var showSettings = false
     @Environment(\.scenePhase) private var scenePhase
@@ -17,7 +19,8 @@ struct ScannerView: View {
             // whole screen, so the reticle sits exactly on the centre of the camera frame.
             GeometryReader { geo in
                 let full = geo.size
-                let boxW = min(full.width * 0.64, 280)
+                // Kept compact, about the size the game shows it at on a TV.
+                let boxW = min(full.width * 0.36, 150)
                 let box = CGSize(width: boxW, height: boxW / 1.72)
                 fullBleed(full: full, box: box)
             }
@@ -80,12 +83,32 @@ struct ScannerView: View {
                         .onChanged { _ in
                             guard !pressing else { return }
                             pressing = true
+                            didPinch = false
                             scan.pressBegan()
                         }
                         .onEnded { _ in
                             pressing = false
-                            scan.pressEnded()
+                            if didPinch {
+                                // That touch was a pinch, not a hold or a tap.
+                                didPinch = false
+                                scan.cancelHolding()
+                            } else {
+                                scan.pressEnded()
+                            }
                         }
+                )
+                // Pinch to zoom (0.5x ultra-wide up to telephoto and beyond).
+                .simultaneousGesture(
+                    MagnifyGesture()
+                        .onChanged { v in
+                            if pinchStart == nil {
+                                pinchStart = scan.camera.zoom
+                                didPinch = true
+                                scan.cancelHolding()
+                            }
+                            scan.camera.setZoom((pinchStart ?? 1) * v.magnification, animated: false)
+                        }
+                        .onEnded { _ in pinchStart = nil }
                 )
 
             Reticle(size: box, locked: scan.bracketsLocked, flowerShown: scan.flowerShown,
@@ -95,13 +118,13 @@ struct ScannerView: View {
 
             if scan.phase == .loading {
                 LoadingTag()
-                    .position(x: full.width / 2, y: full.height / 2 + box.height / 2 + 34)
+                    .position(x: full.width / 2, y: full.height / 2 + box.height / 2 + 26)
                     .transition(.opacity)
             }
 
             if scan.phase == .failed, let msg = scan.message {
                 MessageTag(text: msg, showSettings: settings.useClaude && !settings.hasKey) { showSettings = true }
-                    .position(x: full.width / 2, y: full.height / 2 + box.height / 2 + 56)
+                    .position(x: full.width / 2, y: full.height / 2 + box.height / 2 + 50)
                     .transition(.opacity)
             }
         }
@@ -119,6 +142,11 @@ struct ScannerView: View {
                     .id(card.id)
                     .padding(.horizontal, 14)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if scan.phase != .card {
+                ZoomControl(camera: scan.camera)
+                    .opacity(scan.phase == .idle || scan.phase == .failed ? 1 : 0.4)
+                    .transition(.opacity)
             }
             HStack {
                 Spacer()
