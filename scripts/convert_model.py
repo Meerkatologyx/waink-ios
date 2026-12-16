@@ -92,8 +92,11 @@ def main():
     pth_path = fetch("vehicle_classifier.pth")
 
     with open(csv_path, newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
-    rows.sort(key=lambda r: int(r["global_class_id"]))
+        by_id = {}
+        for r in csv.DictReader(f):
+            # The CSV lists class 106 twice; keep the first row for each id.
+            by_id.setdefault(int(r["global_class_id"]), r)
+    rows = [by_id[i] for i in sorted(by_id)]
     labels = [clean(r["make"], r["model"], r["class_name"]) for r in rows]
     assert len(labels) == 8949, len(labels)
     assert [int(r["global_class_id"]) for r in rows] == list(range(len(labels)))
