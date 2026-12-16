@@ -8,3 +8,6 @@ xcodebuild.log
 xcuserdata/
 model_work/
 WAiNK/ML/VehicleClassifier.mlpackage/
+WAiNK/ML/CarCLIP.mlpackage/
+WAiNK/ML/car_text.bin
+WAiNK/ML/car_labels.json

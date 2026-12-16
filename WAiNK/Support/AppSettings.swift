@@ -24,32 +24,67 @@ enum ClaudeModel: String, CaseIterable, Identifiable {
     }
 }
 
+enum Recognition: String, CaseIterable, Identifiable {
+    case onDevice, gemini, claude
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .onDevice: return "On-device"
+        case .gemini: return "Gemini"
+        case .claude: return "Claude"
+        }
+    }
+}
+
 final class AppSettings: ObservableObject {
-    @Published var hasKey: Bool = Keychain.load() != nil
+    @Published var hasKey: Bool = Keychain.load(Keychain.anthropic) != nil
+    @Published var hasGeminiKey: Bool = Keychain.load(Keychain.gemini) != nil
+
     @Published var model: ClaudeModel {
         didSet { UserDefaults.standard.set(model.rawValue, forKey: "waink.model") }
     }
     @Published var parodyBrands: Bool {
         didSet { UserDefaults.standard.set(parodyBrands, forKey: "waink.parodyBrands") }
     }
-    /// Off by default: cars are identified on-device for free. On = Claude API (needs a paid key).
-    @Published var useClaude: Bool {
-        didSet { UserDefaults.standard.set(useClaude, forKey: "waink.useClaude") }
+    /// How cars are identified. On-device is free and offline (the default).
+    @Published var recognition: Recognition {
+        didSet { UserDefaults.standard.set(recognition.rawValue, forKey: "waink.recognition") }
+    }
+    /// On-device mode: ask Gemini (free key) when the phone isn't sure.
+    @Published var geminiBackup: Bool {
+        didSet { UserDefaults.standard.set(geminiBackup, forKey: "waink.geminiBackup") }
     }
 
     init() {
-        model = ClaudeModel(rawValue: UserDefaults.standard.string(forKey: "waink.model") ?? "") ?? .opus
-        parodyBrands = UserDefaults.standard.bool(forKey: "waink.parodyBrands")
-        useClaude = UserDefaults.standard.bool(forKey: "waink.useClaude")
+        let d = UserDefaults.standard
+        model = ClaudeModel(rawValue: d.string(forKey: "waink.model") ?? "") ?? .opus
+        parodyBrands = d.bool(forKey: "waink.parodyBrands")
+        if let r = d.string(forKey: "waink.recognition"), let rec = Recognition(rawValue: r) {
+            recognition = rec
+        } else {
+            recognition = d.bool(forKey: "waink.useClaude") ? .claude : .onDevice
+        }
+        geminiBackup = d.object(forKey: "waink.geminiBackup") as? Bool ?? true
     }
 
     func setKey(_ key: String) {
-        Keychain.save(key)
-        hasKey = Keychain.load() != nil
+        Keychain.save(key, account: Keychain.anthropic)
+        hasKey = Keychain.load(Keychain.anthropic) != nil
     }
 
     func clearKey() {
-        Keychain.delete()
+        Keychain.delete(Keychain.anthropic)
         hasKey = false
+    }
+
+    func setGeminiKey(_ key: String) {
+        Keychain.save(key, account: Keychain.gemini)
+        hasGeminiKey = Keychain.load(Keychain.gemini) != nil
+        GeminiClient.forgetModel()
+    }
+
+    func clearGeminiKey() {
+        Keychain.delete(Keychain.gemini)
+        hasGeminiKey = false
     }
 }

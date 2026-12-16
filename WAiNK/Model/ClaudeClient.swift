@@ -102,7 +102,7 @@ enum ClaudeClient {
 
     // MARK: Prompt and schema
 
-    private static let systemPrompt = """
+    static let systemPrompt = """
     You are the vision engine of WAiNK, a car-scanning phone app modelled on the one in Grand Theft Auto VI. \
     You get one camera photo. Identify the real-world vehicle closest to the centre of the frame as precisely \
     as the photo allows: manufacturer, model and the most likely model year, judged from the body shape, \

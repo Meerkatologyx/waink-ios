@@ -17,12 +17,16 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
-      - name: Cache converted car model
+      - name: Cache converted car models
         id: mlcache
         uses: actions/cache@v4
         with:
-          path: WAiNK/ML/VehicleClassifier.mlpackage
-          key: vehicle-classifier-${{ hashFiles('scripts/convert_model.py') }}
+          path: |
+            WAiNK/ML/VehicleClassifier.mlpackage
+            WAiNK/ML/CarCLIP.mlpackage
+            WAiNK/ML/car_text.bin
+            WAiNK/ML/car_labels.json
+          key: car-models-v2-${{ hashFiles('scripts/convert_model.py', 'scripts/build_clip.py', 'data/us_models.json') }}
 
       - name: Set up Python
         if: steps.mlcache.outputs.cache-hit != 'true'
@@ -30,15 +34,37 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Convert car model to Core ML
+      - name: Install Python packages
+        if: steps.mlcache.outputs.cache-hit != 'true'
+        run: >
+          python -m pip install --quiet "torch==2.4.1" "torchvision==0.19.1" "timm==1.0.9"
+          "coremltools==8.1" "numpy==1.26.4" "open_clip_torch==2.29.0" "transformers==4.46.3"
+          "sentencepiece==0.2.0" "protobuf==5.28.3" "pillow"
+
+      - name: Convert VMMRdb car classifier to Core ML
         if: steps.mlcache.outputs.cache-hit != 'true'
         run: |
-          python -m pip install --quiet "torch==2.4.1" "timm==1.0.9" "coremltools==8.1" "numpy==1.26.4"
           python scripts/convert_model.py
           du -sh WAiNK/ML/VehicleClassifier.mlpackage
 
-      - name: Check car model is present
-        run: test -f WAiNK/ML/VehicleClassifier.mlpackage/Manifest.json
+      - name: Build SigLIP car-name matcher (US model list)
+        if: steps.mlcache.outputs.cache-hit != 'true'
+        run: |
+          python scripts/build_clip.py
+          du -sh WAiNK/ML/*
+
+      - name: Test recognizers on Stanford Cars photos
+        if: steps.mlcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 25
+        run: python scripts/eval_cars.py
+
+      - name: Check car models are present
+        run: |
+          test -f WAiNK/ML/VehicleClassifier.mlpackage/Manifest.json
+          test -f WAiNK/ML/CarCLIP.mlpackage/Manifest.json
+          test -s WAiNK/ML/car_text.bin
+          test -s WAiNK/ML/car_labels.json
 
       - name: Install XcodeGen
         run: brew install xcodegen

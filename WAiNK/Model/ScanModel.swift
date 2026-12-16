@@ -132,6 +132,9 @@ final class ScanModel: ObservableObject {
 
     // MARK: Scan
 
+    /// Below this on-device confidence, Gemini (if set up as backup) gets the final say.
+    private static let backupBelow = 0.45
+
     private func completeHold(_ token: UUID) {
         guard let pb = camera.snapshot() else {
             cancelHold()
@@ -170,21 +173,44 @@ final class ScanModel: ObservableObject {
         }
 
         let thumb = camera.cgImage(from: pb, maxEdge: 480).flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.75) }
-        let useClaude = settings?.useClaude ?? false
+        let mode = settings?.recognition ?? .onDevice
         let claudeModel = settings?.model ?? .opus
-        let photo = useClaude
+        let canAskGemini = settings?.hasGeminiKey ?? false
+        let geminiBackup = (settings?.geminiBackup ?? false) && canAskGemini
+        let photo = mode != .onDevice || geminiBackup
             ? camera.cgImage(from: pb, maxEdge: 1280).flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.8) }
             : nil
 
         Task { @MainActor in
             do {
                 let ident: VehicleID?
-                if useClaude {
+                switch mode {
+                case .claude:
                     guard let photo else { throw CarRecognizer.Failure.modelMissing }
                     let id = try await ClaudeClient.identify(jpeg: photo, model: claudeModel)
                     ident = id.vehicleFound ? id : nil
-                } else {
-                    ident = try await CarRecognizer.shared.identify(pb).map(CarFacts.vehicle(from:))
+                case .gemini:
+                    guard let photo else { throw CarRecognizer.Failure.modelMissing }
+                    let id = try await GeminiClient.identify(jpeg: photo)
+                    ident = id.vehicleFound ? id : nil
+                case .onDevice:
+                    let guess = try? await CarRecognizer.shared.identify(pb)
+                    if geminiBackup, let photo, (guess?.confidence ?? 0) < Self.backupBelow {
+                        // The phone isn't sure (or the car is newer than it knows): ask Gemini.
+                        do {
+                            let id = try await GeminiClient.identify(jpeg: photo)
+                            ident = id.vehicleFound ? id : guess.map(CarFacts.vehicle(from:))
+                        } catch {
+                            guard let guess else { throw error }
+                            ident = CarFacts.vehicle(from: guess)
+                        }
+                    } else if let guess {
+                        ident = CarFacts.vehicle(from: guess)
+                    } else {
+                        // No model in the build at all? Surface that; otherwise "no vehicle".
+                        _ = try await CarRecognizer.shared.identify(pb)
+                        ident = nil
+                    }
                 }
                 guard self.holdToken == token else { return }
                 guard let ident else {

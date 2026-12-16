@@ -1,12 +1,13 @@
 import Foundation
 import Security
 
-/// Stores the user's Anthropic API key in the iOS Keychain (never in the app bundle or UserDefaults).
+/// Stores API keys in the iOS Keychain (never in the app bundle or UserDefaults).
 enum Keychain {
     private static let service = "com.gtaapps.waink"
-    private static let account = "anthropic-api-key"
+    static let anthropic = "anthropic-api-key"
+    static let gemini = "gemini-api-key"
 
-    static func load() -> String? {
+    static func load(_ account: String = anthropic) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -23,8 +24,8 @@ enum Keychain {
     }
 
     @discardableResult
-    static func save(_ key: String) -> Bool {
-        delete()
+    static func save(_ key: String, account: String = anthropic) -> Bool {
+        delete(account)
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
         let attrs: [String: Any] = [
@@ -37,7 +38,7 @@ enum Keychain {
         return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
     }
 
-    static func delete() {
+    static func delete(_ account: String = anthropic) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

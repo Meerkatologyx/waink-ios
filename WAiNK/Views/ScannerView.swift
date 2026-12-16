@@ -123,7 +123,7 @@ struct ScannerView: View {
             }
 
             if scan.phase == .failed, let msg = scan.message {
-                MessageTag(text: msg, showSettings: settings.useClaude && !settings.hasKey) { showSettings = true }
+                MessageTag(text: msg, showSettings: (settings.recognition == .claude && !settings.hasKey) || (settings.recognition == .gemini && !settings.hasGeminiKey)) { showSettings = true }
                     .position(x: full.width / 2, y: full.height / 2 + box.height / 2 + 50)
                     .transition(.opacity)
             }
