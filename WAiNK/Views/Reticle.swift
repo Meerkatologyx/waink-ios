@@ -24,7 +24,7 @@ struct Brackets: Shape {
 }
 
 /// The six almond petals. Measured from the clip, as fractions of the reticle height:
-/// open (inner 0.10, outer 0.44), closed in (0.00, 0.36), burst (0.23, 0.57).
+/// open (inner 0.10, outer 0.44), closed in (0.00, 0.36), burst (0.23, 0.585).
 struct Flower: Shape {
     var converge: CGFloat
     var burst: CGFloat
@@ -43,8 +43,8 @@ struct Flower: Shape {
     func path(in rect: CGRect) -> Path {
         let c = CGPoint(x: rect.midX, y: rect.midY)
         let inner = mix(mix(0.10, 0.0, converge), 0.23, burst) * unit
-        let outer = mix(mix(0.44, 0.36, converge), 0.57, burst) * unit
-        let half = mix(mix(0.057, 0.07, converge), 0.053, burst) * unit
+        let outer = mix(mix(0.44, 0.36, converge), 0.585, burst) * unit
+        let half = mix(mix(0.057, 0.07, converge), 0.064, burst) * unit
 
         var p = Path()
         for k in 0..<6 {
@@ -87,7 +87,7 @@ struct Reticle: View {
             let flower = Flower(converge: converge, burst: burst, unit: size.height)
             ZStack {
                 flower.fill(Color.white)
-                flower.stroke(Color.black.opacity(0.9), lineWidth: max(1.5, size.height * 0.018))
+                flower.stroke(Color.black.opacity(0.9), lineWidth: max(1.5, size.height * 0.024))
             }
             .shadow(color: .black.opacity(0.25), radius: 3)
             .opacity(flowerShown ? 1 : 0)
