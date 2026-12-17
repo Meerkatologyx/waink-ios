@@ -346,20 +346,22 @@ struct ScanTimeout: LocalizedError {
     var errorDescription: String? { "TOOK TOO LONG. TRY AGAIN" }
 }
 
+/// Lets exactly one of several racing callers through.
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
+    }
+}
+
 /// Runs `op`, but gives up after `seconds` so a stuck model or network call can never leave the
 /// screen frozen. (The work itself may finish later; its result is ignored.)
 func withTimeout<T>(_ seconds: Double, _ op: @escaping () async throws -> T) async throws -> T {
-    final class Once: @unchecked Sendable {
-        private let lock = NSLock()
-        private var done = false
-        func claim() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            if done { return false }
-            done = true
-            return true
-        }
-    }
     let once = Once()
     return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<T, Error>) in
         let work = Task {
