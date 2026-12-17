@@ -33,7 +33,12 @@ enum GeminiClient {
         var lastError: Error = GeminiError.noModel
         for model in models.prefix(3) {
             do {
-                return try await generate(model: model, jpeg: jpeg, key: key)
+                do {
+                    return try await generate(model: model, jpeg: jpeg, key: key, fast: true)
+                } catch GeminiError.server(400, let msg) where msg.lowercased().contains("think") {
+                    // This model doesn't accept the "think less" setting: ask normally.
+                    return try await generate(model: model, jpeg: jpeg, key: key, fast: false)
+                }
             } catch GeminiError.quota {
                 lastError = GeminiError.quota // try the next (e.g. Flash-Lite)
             } catch GeminiError.server(let code, let msg) where code == 404 || code == 400 && msg.lowercased().contains("model") {
@@ -93,11 +98,19 @@ enum GeminiClient {
         return Double(name[r].replacingOccurrences(of: "gemini-", with: "")) ?? 0
     }
 
+    /// The "think as little as possible" setting: a budget of 0 on 2.5 models, the lowest level on 3+.
+    private static func thinkingConfig(for model: String) -> [String: Any]? {
+        let v = version(of: model.lowercased())
+        if v >= 3 { return ["thinkingLevel": "minimal"] }
+        if v >= 2.5 { return ["thinkingBudget": 0] }
+        return nil
+    }
+
     // MARK: Request
 
-    private static func generate(model: String, jpeg: Data, key: String) async throws -> VehicleID {
+    private static func generate(model: String, jpeg: Data, key: String, fast: Bool) async throws -> VehicleID {
         let path = model.hasPrefix("models/") ? model : "models/\(model)"
-        var req = URLRequest(url: URL(string: "\(base)/\(path):generateContent")!, timeoutInterval: 90)
+        var req = URLRequest(url: URL(string: "\(base)/\(path):generateContent")!, timeoutInterval: 45)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
@@ -118,7 +131,12 @@ enum GeminiClient {
         let image: [String: Any] = ["inlineData": ["mimeType": "image/jpeg", "data": jpeg.base64EncodedString()]]
         let text: [String: Any] = ["text": prompt]
         let content: [String: Any] = ["role": "user", "parts": [image, text]]
-        let config: [String: Any] = ["responseMimeType": "application/json"]
+        var config: [String: Any] = ["responseMimeType": "application/json", "temperature": 0.2]
+        if fast, let thinking = thinkingConfig(for: model) {
+            // Newer Flash models "think" before answering by default, which takes seconds.
+            // Spotting a car doesn't need it.
+            config["thinkingConfig"] = thinking
+        }
         let body: [String: Any] = ["contents": [content], "generationConfig": config]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 

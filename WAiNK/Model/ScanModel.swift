@@ -178,7 +178,7 @@ final class ScanModel: ObservableObject {
         let canAskGemini = settings?.hasGeminiKey ?? false
         let geminiBackup = (settings?.geminiBackup ?? false) && canAskGemini
         let photo = mode != .onDevice || geminiBackup
-            ? camera.cgImage(from: pb, maxEdge: 1280).flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.8) }
+            ? camera.cgImage(from: pb, maxEdge: mode == .claude ? 1280 : 768).flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: mode == .claude ? 0.8 : 0.72) }
             : nil
 
         Task { @MainActor in
