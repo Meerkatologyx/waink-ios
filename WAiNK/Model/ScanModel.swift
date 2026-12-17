@@ -74,6 +74,9 @@ final class ScanModel: ObservableObject {
         phase = .holding
         message = nil
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if let s = settings, s.hasGeminiKey, s.recognition == .gemini || (s.recognition == .onDevice && s.geminiBackup) {
+            GeminiClient.warmUp() // connect to Google while the flower animates
+        }
 
         withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { flowerShown = true }
         withAnimation(.easeIn(duration: Self.holdTime)) { converge = 1 }

@@ -17,50 +17,100 @@ enum GeminiError: LocalizedError {
 }
 
 /// Identifies a car with Google's Gemini API (free tier with an AI Studio key).
-/// Gemini model names change often, so the newest "Flash" model the key can use is looked up
-/// at run time, with Flash-Lite (bigger free daily allowance) as the fallback.
+///
+/// Built for speed: Gemini only names the car (make, model, year, body: a few dozen tokens),
+/// with thinking turned down, and the phone fills in the card's stats and prices offline, the
+/// same way it does for on-device scans. The fastest model the key can use (Flash-Lite) goes first.
 enum GeminiClient {
     private static let base = "https://generativelanguage.googleapis.com/v1beta"
     private static let cacheKey = "waink.geminiModels"
+    private static let blockedKey = "waink.geminiBlocked"   // model -> date its daily limit ran out
+    private static let slowKey = "waink.geminiNoFastMode"   // models that reject the thinking setting
+
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.timeoutIntervalForRequest = 30
+        c.httpMaximumConnectionsPerHost = 2
+        return URLSession(configuration: c)
+    }()
 
     static func forgetModel() {
         UserDefaults.standard.removeObject(forKey: cacheKey)
+        UserDefaults.standard.removeObject(forKey: blockedKey)
+        UserDefaults.standard.removeObject(forKey: slowKey)
+    }
+
+    /// Opens the connection to Google ahead of time (called when a hold starts), so the
+    /// scan's request doesn't also pay for DNS + TLS setup.
+    static func warmUp() {
+        guard let key = Keychain.load(Keychain.gemini) else { return }
+        Task.detached(priority: .utility) {
+            if let model = try? await candidateModels(key: key).first {
+                var req = URLRequest(url: URL(string: "\(base)/\(path(model))")!)
+                req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+                _ = try? await session.data(for: req)
+            }
+        }
     }
 
     static func identify(jpeg: Data) async throws -> VehicleID {
         guard let key = Keychain.load(Keychain.gemini) else { throw GeminiError.noKey }
         let models = try await candidateModels(key: key)
-        var lastError: Error = GeminiError.noModel
-        for model in models.prefix(3) {
+        let usable = models.filter { !isBlocked($0) }
+        var lastError: Error = usable.isEmpty ? GeminiError.quota : GeminiError.noModel
+        for model in usable.prefix(3) {
             do {
+                let fast = !noFastMode.contains(model)
                 do {
-                    return try await generate(model: model, jpeg: jpeg, key: key, fast: true)
-                } catch GeminiError.server(400, let msg) where msg.lowercased().contains("think") {
-                    // This model doesn't accept the "think less" setting: ask normally.
+                    return try await generate(model: model, jpeg: jpeg, key: key, fast: fast)
+                } catch GeminiError.server(400, let msg) where fast && msg.lowercased().contains("think") {
+                    // This model doesn't take the "think less" setting: remember, and ask normally.
+                    noFastMode.insert(model)
                     return try await generate(model: model, jpeg: jpeg, key: key, fast: false)
                 }
             } catch GeminiError.quota {
-                lastError = GeminiError.quota // try the next (e.g. Flash-Lite)
+                block(model) // skip it for the rest of the day instead of paying for a failed call each scan
+                lastError = GeminiError.quota
             } catch GeminiError.server(let code, let msg) where code == 404 || code == 400 && msg.lowercased().contains("model") {
                 lastError = GeminiError.server(code, msg)
-                forgetModel()
+                UserDefaults.standard.removeObject(forKey: cacheKey)
             }
         }
         throw lastError
     }
 
+    // MARK: Remembering what works
+
+    private static var noFastMode: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: slowKey) ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: slowKey) }
+    }
+
+    private static func block(_ model: String) {
+        var d = UserDefaults.standard.dictionary(forKey: blockedKey) ?? [:]
+        d[model] = Date()
+        UserDefaults.standard.set(d, forKey: blockedKey)
+    }
+
+    /// Free-tier limits reset daily (midnight Pacific); retry a blocked model after 6 hours.
+    private static func isBlocked(_ model: String) -> Bool {
+        guard let when = (UserDefaults.standard.dictionary(forKey: blockedKey)?[model]) as? Date else { return false }
+        return Date().timeIntervalSince(when) < 6 * 3600
+    }
+
     // MARK: Model choice
 
-    /// Flash models first (newest first), then Flash-Lite. Cached for a day.
+    /// Flash-Lite first (fastest, and the biggest free allowance), then Flash. Newest stable first.
+    /// Cached for a day.
     private static func candidateModels(key: String) async throws -> [String] {
         if let cached = UserDefaults.standard.dictionary(forKey: cacheKey),
            let when = cached["date"] as? Date, Date().timeIntervalSince(when) < 86_400,
            let list = cached["models"] as? [String], !list.isEmpty {
             return list
         }
-        var req = URLRequest(url: URL(string: "\(base)/models?pageSize=1000")!, timeoutInterval: 30)
+        var req = URLRequest(url: URL(string: "\(base)/models?pageSize=1000")!)
         req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await session.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if status == 400 || status == 401 || status == 403 { throw GeminiError.badKey }
         guard status == 200,
@@ -86,10 +136,15 @@ enum GeminiClient {
                 return a.1 > b.1
             }.map(\.0)
         }
-        let list = Array(order(flash).prefix(2)) + Array(order(lite).prefix(2))
+        let list = Array(order(lite).prefix(1)) + Array(order(flash).prefix(1))
+            + Array(order(lite).dropFirst().prefix(1)) + Array(order(flash).dropFirst().prefix(1))
         guard !list.isEmpty else { throw GeminiError.noModel }
         UserDefaults.standard.set(["date": Date(), "models": list], forKey: cacheKey)
         return list
+    }
+
+    private static func path(_ model: String) -> String {
+        model.hasPrefix("models/") ? model : "models/\(model)"
     }
 
     /// "models/gemini-3.5-flash-001" -> 3.5
@@ -108,39 +163,48 @@ enum GeminiClient {
 
     // MARK: Request
 
+    private static let bodies = ["SEDAN", "COUPE", "SPORT", "SUPER", "MUSCLE", "COMPACT", "SUV", "OFF-ROAD",
+                                 "TRUCK", "VAN", "WAGON", "CONVERTIBLE", "MOTORCYCLE", "OTHER"]
+
+    private static let prompt = """
+    Identify the vehicle closest to the centre of this photo: its real make, model and most likely \
+    model year (from the generation's styling). Use the common US name for the model, without trim. \
+    If there is no vehicle, set found to false.
+    """
+
     private static func generate(model: String, jpeg: Data, key: String, fast: Bool) async throws -> VehicleID {
-        let path = model.hasPrefix("models/") ? model : "models/\(model)"
-        var req = URLRequest(url: URL(string: "\(base)/\(path):generateContent")!, timeoutInterval: 45)
+        var req = URLRequest(url: URL(string: "\(base)/\(path(model)):generateContent")!)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
 
-        let prompt = ClaudeClient.systemPrompt + """
-
-
-        Reply with one JSON object only, with exactly these keys: vehicle_found (boolean), make, model, \
-        year (integer), logo_slug, body_type (one of SEDAN COUPE SPORT SUPER MUSCLE COMPACT SUV OFF-ROAD TRUCK \
-        VAN WAGON CONVERTIBLE TRANSPORT MOTORCYCLE OTHER), era, seats (integer), storage (NONE SMALL MEDIUM \
-        LARGE HUGE), body_condition (SCRAP POOR AVERAGE GOOD TOP), keyless (boolean), luxury_tier (ECONOMY \
-        STANDARD PREMIUM LUXURY EXOTIC), sell_value_usd, cost_to_register_usd, speed, acceleration, \
-        asphalt_handling, offroad_handling, strength (integers 0-100), specialist (NONE TUNER LOWRIDERS), \
-        confidence (0-1).
-
-        WAiNK it: identify the vehicle closest to the centre of this photo.
-        """
-        let image: [String: Any] = ["inlineData": ["mimeType": "image/jpeg", "data": jpeg.base64EncodedString()]]
-        let text: [String: Any] = ["text": prompt]
-        let content: [String: Any] = ["role": "user", "parts": [image, text]]
-        var config: [String: Any] = ["responseMimeType": "application/json", "temperature": 0.2]
+        let schema: [String: Any] = [
+            "type": "OBJECT",
+            "properties": [
+                "found": ["type": "BOOLEAN"],
+                "make": ["type": "STRING"],
+                "model": ["type": "STRING"],
+                "year": ["type": "INTEGER"],
+                "body": ["type": "STRING", "enum": bodies],
+            ],
+            "required": ["found", "make", "model", "year", "body"],
+            "propertyOrdering": ["found", "make", "model", "year", "body"],
+        ]
+        var config: [String: Any] = [
+            "responseMimeType": "application/json",
+            "responseSchema": schema,
+            "temperature": 0.1,
+            "maxOutputTokens": 120,
+        ]
         if fast, let thinking = thinkingConfig(for: model) {
-            // Newer Flash models "think" before answering by default, which takes seconds.
-            // Spotting a car doesn't need it.
-            config["thinkingConfig"] = thinking
+            config["thinkingConfig"] = thinking // naming a car doesn't need seconds of thinking
         }
+        let image: [String: Any] = ["inlineData": ["mimeType": "image/jpeg", "data": jpeg.base64EncodedString()]]
+        let content: [String: Any] = ["role": "user", "parts": [image, ["text": prompt]]]
         let body: [String: Any] = ["contents": [content], "generationConfig": config]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await session.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard status == 200 else {
@@ -154,60 +218,20 @@ enum GeminiClient {
             }
         }
         let parts = ((json?["candidates"] as? [[String: Any]])?.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]] ?? []
-        var answer = parts.compactMap { $0["text"] as? String }.joined()
+        var answer = parts.filter { ($0["thought"] as? Bool) != true }.compactMap { $0["text"] as? String }.joined()
         answer = answer.replacingOccurrences(of: "```json", with: "").replacingOccurrences(of: "```", with: "")
         guard let start = answer.firstIndex(of: "{"), let end = answer.lastIndex(of: "}"),
               let obj = try? JSONSerialization.jsonObject(with: Data(answer[start...end].utf8)) as? [String: Any]
         else { throw GeminiError.unreadable }
-        return VehicleID(lenient: obj)
-    }
-}
 
-extension VehicleID {
-    /// Builds a VehicleID from loosely-typed JSON, filling anything missing with neutral values.
-    init(lenient o: [String: Any]) {
-        func s(_ k: String, _ d: String = "") -> String {
-            if let v = o[k] as? String { return v }
-            if let v = o[k] { return "\(v)" }
-            return d
-        }
-        func i(_ k: String) -> Int {
-            if let v = o[k] as? Int { return v }
-            if let v = o[k] as? Double { return Int(v) }
-            if let v = o[k] as? String {
-                return Int(v.filter { $0.isNumber }) ?? 0
-            }
-            return 0
-        }
-        func b(_ k: String) -> Bool {
-            if let v = o[k] as? Bool { return v }
-            if let v = o[k] as? String { return v.lowercased() == "true" }
-            if let v = o[k] as? Int { return v != 0 }
-            return false
-        }
-        let make = s("make")
-        self.init(
-            vehicleFound: o["vehicle_found"] == nil ? !make.isEmpty : b("vehicle_found"),
-            make: make,
-            model: s("model"),
-            year: i("year"),
-            logoSlug: s("logo_slug", make.lowercased().replacingOccurrences(of: " ", with: "-")),
-            bodyType: s("body_type", "SEDAN"),
-            era: s("era"),
-            seats: i("seats"),
-            storage: s("storage", "MEDIUM"),
-            bodyCondition: s("body_condition", "AVERAGE"),
-            keyless: b("keyless"),
-            luxuryTier: s("luxury_tier", "STANDARD"),
-            sellValueUsd: i("sell_value_usd"),
-            costToRegisterUsd: i("cost_to_register_usd"),
-            speed: i("speed"),
-            acceleration: i("acceleration"),
-            asphaltHandling: i("asphalt_handling"),
-            offroadHandling: i("offroad_handling"),
-            strength: i("strength"),
-            specialist: s("specialist", "NONE"),
-            confidence: (o["confidence"] as? Double) ?? 0.8
-        )
+        let make = (obj["make"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let name = (obj["model"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let found = (obj["found"] as? Bool ?? !make.isEmpty) && !make.isEmpty
+        let year = (obj["year"] as? Int) ?? (obj["year"] as? Double).map(Int.init) ?? Calendar.current.component(.year, from: Date())
+        let guess = CarRecognizer.Guess(make: make, model: name, year: year,
+                                        body: obj["body"] as? String ?? "", confidence: 0.9)
+        var id = CarFacts.vehicle(from: guess)
+        id.vehicleFound = found
+        return id
     }
 }
