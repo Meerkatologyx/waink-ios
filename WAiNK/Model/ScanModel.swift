@@ -194,7 +194,7 @@ final class ScanModel: ObservableObject {
         let canAskGemini = settings?.hasGeminiKey ?? false
         let geminiBackup = (settings?.geminiBackup ?? false) && canAskGemini
         let needsPhoto = mode != .onDevice || geminiBackup
-        let photoEdge: CGFloat = mode == .claude ? 1280 : 1024
+        let photoEdge: CGFloat = mode == .claude ? 1280 : 768
         // The first scan after installing can wait while iOS prepares the models; after that it's quick.
         let onDeviceLimit: Double = CarRecognizer.shared.isReady ? 10 : 45
 
