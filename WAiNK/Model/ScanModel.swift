@@ -68,7 +68,8 @@ final class ScanModel: ObservableObject {
     // MARK: Touch
 
     func pressBegan() {
-        guard phase == .idle else { return } // card/failed: a tap dismisses, handled in pressEnded
+        if phase == .loading { tapToCancel = true }
+        guard phase == .idle else { return } // card/failed/loading: a tap dismisses, handled in pressEnded
         let token = UUID()
         holdToken = token
         phase = .holding
@@ -98,9 +99,14 @@ final class ScanModel: ObservableObject {
         switch phase {
         case .holding: cancelHold()
         case .card, .failed: dismiss()
+        case .loading where tapToCancel: dismiss() // a fresh tap while waiting = cancel
         default: break
         }
+        tapToCancel = false
     }
+
+    /// A finger came down while a scan was already waiting for its answer.
+    private var tapToCancel = false
 
     /// A pinch started: drop any hold that the first finger began.
     func cancelHolding() {
@@ -145,8 +151,16 @@ final class ScanModel: ObservableObject {
         }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
 
-        // Freeze the frame being identified so the highlight stays on the car.
-        frozen = camera.cgImage(from: pb, maxEdge: 1920)
+        // Freeze the frame being identified so the highlight stays on the car (rendered off the
+        // main thread so the animation doesn't hitch).
+        let cam = camera
+        Task.detached(priority: .userInitiated) {
+            let still = cam.cgImage(from: pb, maxEdge: 1920)
+            await MainActor.run {
+                guard self.holdToken == token else { return }
+                self.frozen = still
+            }
+        }
         camera.makeMask(from: pb) { [weak self] m in
             guard let self, self.holdToken == token else { return }
             if let m { self.mask = m }
@@ -175,44 +189,56 @@ final class ScanModel: ObservableObject {
             if self.phase == .burst { self.phase = .loading }
         }
 
-        let thumb = camera.cgImage(from: pb, maxEdge: 480).flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.75) }
         let mode = settings?.recognition ?? .onDevice
         let claudeModel = settings?.model ?? .opus
         let canAskGemini = settings?.hasGeminiKey ?? false
         let geminiBackup = (settings?.geminiBackup ?? false) && canAskGemini
-        let photo = mode != .onDevice || geminiBackup
-            ? camera.cgImage(from: pb, maxEdge: mode == .claude ? 1280 : 768).flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: mode == .claude ? 0.8 : 0.72) }
-            : nil
+        let needsPhoto = mode != .onDevice || geminiBackup
+        let photoEdge: CGFloat = mode == .claude ? 1280 : 1024
+        // The first scan after installing can wait while iOS prepares the models; after that it's quick.
+        let onDeviceLimit: Double = CarRecognizer.shared.isReady ? 10 : 45
 
         Task { @MainActor in
+            // JPEG work off the main thread.
+            let (thumb, photo) = await Task.detached(priority: .userInitiated) { () -> (Data?, Data?) in
+                let t = cam.cgImage(from: pb, maxEdge: 480).flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.75) }
+                let p = needsPhoto
+                    ? cam.cgImage(from: pb, maxEdge: photoEdge).flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.8) }
+                    : nil
+                return (t, p)
+            }.value
             do {
                 let ident: VehicleID?
                 switch mode {
                 case .claude:
                     guard let photo else { throw CarRecognizer.Failure.modelMissing }
-                    let id = try await ClaudeClient.identify(jpeg: photo, model: claudeModel)
+                    let id = try await withTimeout(60) { try await ClaudeClient.identify(jpeg: photo, model: claudeModel) }
                     ident = id.vehicleFound ? id : nil
                 case .gemini:
                     guard let photo else { throw CarRecognizer.Failure.modelMissing }
-                    let id = try await GeminiClient.identify(jpeg: photo)
+                    let id = try await withTimeout(25) { try await GeminiClient.identify(jpeg: photo) }
                     ident = id.vehicleFound ? id : nil
                 case .onDevice:
-                    let guess = try? await CarRecognizer.shared.identify(pb)
+                    var deviceError: Error?
+                    var guess: CarRecognizer.Guess?
+                    do {
+                        guess = try await withTimeout(onDeviceLimit) { try await CarRecognizer.shared.identify(pb) }
+                    } catch {
+                        deviceError = error
+                    }
                     if geminiBackup, let photo, (guess?.confidence ?? 0) < Self.backupBelow {
                         // The phone isn't sure (or the car is newer than it knows): ask Gemini.
                         do {
-                            let id = try await GeminiClient.identify(jpeg: photo)
+                            let id = try await withTimeout(25) { try await GeminiClient.identify(jpeg: photo) }
                             ident = id.vehicleFound ? id : guess.map(CarFacts.vehicle(from:))
                         } catch {
-                            guard let guess else { throw error }
+                            guard let guess else { throw deviceError ?? error }
                             ident = CarFacts.vehicle(from: guess)
                         }
-                    } else if let guess {
-                        ident = CarFacts.vehicle(from: guess)
+                    } else if let deviceError {
+                        throw deviceError
                     } else {
-                        // No model in the build at all? Surface that; otherwise "no vehicle".
-                        _ = try await CarRecognizer.shared.identify(pb)
-                        ident = nil
+                        ident = guess.map(CarFacts.vehicle(from:))
                     }
                 }
                 guard self.holdToken == token else { return }
@@ -310,6 +336,46 @@ final class ScanModel: ObservableObject {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 400_000_000)
             if self.holdToken == token, self.phase == .idle { self.mask = nil }
+        }
+    }
+}
+
+// MARK: - Timeouts
+
+struct ScanTimeout: LocalizedError {
+    var errorDescription: String? { "TOOK TOO LONG. TRY AGAIN" }
+}
+
+/// Runs `op`, but gives up after `seconds` so a stuck model or network call can never leave the
+/// screen frozen. (The work itself may finish later; its result is ignored.)
+func withTimeout<T>(_ seconds: Double, _ op: @escaping () async throws -> T) async throws -> T {
+    final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if done { return false }
+            done = true
+            return true
+        }
+    }
+    let once = Once()
+    return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<T, Error>) in
+        let work = Task {
+            do {
+                let value = try await op()
+                if once.claim() { cont.resume(returning: value) }
+            } catch {
+                if once.claim() { cont.resume(throwing: error) }
+            }
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if once.claim() {
+                work.cancel()
+                cont.resume(throwing: ScanTimeout())
+            }
         }
     }
 }

@@ -20,10 +20,10 @@ enum GeminiError: LocalizedError {
 ///
 /// Built for speed: Gemini only names the car (make, model, year, body: a few dozen tokens),
 /// with thinking turned down, and the phone fills in the card's stats and prices offline, the
-/// same way it does for on-device scans. The fastest model the key can use (Flash-Lite) goes first.
+/// same way it does for on-device scans. Flash goes first; Flash-Lite is only the fallback.
 enum GeminiClient {
     private static let base = "https://generativelanguage.googleapis.com/v1beta"
-    private static let cacheKey = "waink.geminiModels"
+    private static let cacheKey = "waink.geminiModels.v3"
     private static let blockedKey = "waink.geminiBlocked"   // model -> date its daily limit ran out
     private static let slowKey = "waink.geminiNoFastMode"   // models that reject the thinking setting
 
@@ -100,8 +100,8 @@ enum GeminiClient {
 
     // MARK: Model choice
 
-    /// Flash-Lite first (fastest, and the biggest free allowance), then Flash. Newest stable first.
-    /// Cached for a day.
+    /// Flash first (newest stable), Flash-Lite only as the fallback when Flash is out of free quota
+    /// (Lite is faster but noticeably worse at telling similar cars apart). Cached for a day.
     private static func candidateModels(key: String) async throws -> [String] {
         if let cached = UserDefaults.standard.dictionary(forKey: cacheKey),
            let when = cached["date"] as? Date, Date().timeIntervalSince(when) < 86_400,
@@ -136,8 +136,7 @@ enum GeminiClient {
                 return a.1 > b.1
             }.map(\.0)
         }
-        let list = Array(order(lite).prefix(1)) + Array(order(flash).prefix(1))
-            + Array(order(lite).dropFirst().prefix(1)) + Array(order(flash).dropFirst().prefix(1))
+        let list = Array(order(flash).prefix(2)) + Array(order(lite).prefix(1))
         guard !list.isEmpty else { throw GeminiError.noModel }
         UserDefaults.standard.set(["date": Date(), "models": list], forKey: cacheKey)
         return list
@@ -153,11 +152,12 @@ enum GeminiClient {
         return Double(name[r].replacingOccurrences(of: "gemini-", with: "")) ?? 0
     }
 
-    /// The "think as little as possible" setting: a budget of 0 on 2.5 models, the lowest level on 3+.
+    /// The "think briefly" setting: a small budget on 2.5 models, the "low" level on 3+. (Turning
+    /// thinking off entirely made it noticeably worse at telling similar cars apart.)
     private static func thinkingConfig(for model: String) -> [String: Any]? {
         let v = version(of: model.lowercased())
-        if v >= 3 { return ["thinkingLevel": "minimal"] }
-        if v >= 2.5 { return ["thinkingBudget": 0] }
+        if v >= 3 { return ["thinkingLevel": "low"] }
+        if v >= 2.5 { return ["thinkingBudget": 512] }
         return nil
     }
 
@@ -194,7 +194,7 @@ enum GeminiClient {
             "responseMimeType": "application/json",
             "responseSchema": schema,
             "temperature": 0.1,
-            "maxOutputTokens": 120,
+            "maxOutputTokens": 1200,
         ]
         if fast, let thinking = thinkingConfig(for: model) {
             config["thinkingConfig"] = thinking // naming a car doesn't need seconds of thinking

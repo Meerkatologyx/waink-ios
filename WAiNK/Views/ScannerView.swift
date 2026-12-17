@@ -6,7 +6,7 @@ struct ScannerView: View {
     @EnvironmentObject var garage: Garage
     @StateObject private var scan = ScanModel()
 
-    @State private var pressing = false
+    @GestureState private var touching = false
     @State private var didPinch = false
     @State private var pinchStart: CGFloat?
     @State private var showGarage = false
@@ -78,25 +78,25 @@ struct ScannerView: View {
             // Hold anywhere to scan; tap to dismiss a card.
             Color.clear
                 .contentShape(Rectangle())
+                // @GestureState resets itself even when iOS cancels the touch (a notification,
+                // Control Center, a second finger...), so the app can never get stuck thinking a
+                // finger is still down and ignore every press after it.
                 .gesture(
                     DragGesture(minimumDistance: 0)
-                        .onChanged { _ in
-                            guard !pressing else { return }
-                            pressing = true
-                            didPinch = false
-                            scan.pressBegan()
-                        }
-                        .onEnded { _ in
-                            pressing = false
-                            if didPinch {
-                                // That touch was a pinch, not a hold or a tap.
-                                didPinch = false
-                                scan.cancelHolding()
-                            } else {
-                                scan.pressEnded()
-                            }
-                        }
+                        .updating($touching) { _, state, _ in state = true }
                 )
+                .onChange(of: touching) { _, down in
+                    if down {
+                        didPinch = false
+                        scan.pressBegan()
+                    } else if didPinch {
+                        // That touch was a pinch, not a hold or a tap.
+                        didPinch = false
+                        scan.cancelHolding()
+                    } else {
+                        scan.pressEnded()
+                    }
+                }
                 // Pinch to zoom (0.5x ultra-wide up to telephoto and beyond).
                 .simultaneousGesture(
                     MagnifyGesture()
@@ -154,8 +154,8 @@ struct ScannerView: View {
                     Button { scan.dismiss() } label: { PromptPill(label: "BACK") }
                         .buttonStyle(.plain)
                 } else {
-                    PromptPill(label: scan.vehicleInView ? "HOLD TO WAiNK IT" : "AIM AT A VEHICLE")
-                        .opacity(scan.phase == .idle ? 1 : 0.5)
+                    PromptPill(label: scan.phase == .loading ? "TAP TO CANCEL" : scan.vehicleInView ? "HOLD TO WAiNK IT" : "AIM AT A VEHICLE")
+                        .opacity(scan.phase == .idle || scan.phase == .loading ? 1 : 0.5)
                         .allowsHitTesting(false)
                         .animation(.easeOut(duration: 0.15), value: scan.vehicleInView)
                 }

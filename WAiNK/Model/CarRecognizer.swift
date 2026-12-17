@@ -28,6 +28,8 @@ final class CarRecognizer {
 
     private let queue = DispatchQueue(label: "waink.recognizer", qos: .userInitiated)
     private var loaded = false
+    /// True once the models are loaded (the first load after an install can take a while).
+    private(set) var isReady = false
     private var classifier: VNCoreMLModel?
     private var clip: VNCoreMLModel?
     private var clipLabels: [String] = []
@@ -81,6 +83,7 @@ final class CarRecognizer {
         }
         if classifier == nil { blend = 0 }
         if clip == nil { blend = 1 }
+        isReady = true
     }
 
     /// Identifies the car in the middle of a portrait camera frame. Returns nil if nothing car-like is there.
