@@ -87,15 +87,18 @@ final class CarRecognizer {
     }
 
     /// Identifies the car in the middle of a portrait camera frame. Returns nil if nothing car-like is there.
-    func identify(_ pb: CVPixelBuffer) async throws -> Guess? {
+    /// `photo` and `names` pick which of the two models take part.
+    func identify(_ pb: CVPixelBuffer, photo: Bool = true, names: Bool = true) async throws -> Guess? {
         try await withCheckedThrowingContinuation { cont in
             queue.async {
                 self.load()
-                guard self.classifier != nil || self.clip != nil else {
+                let usePhoto = photo && self.classifier != nil
+                let useNames = names && self.clip != nil
+                guard usePhoto || useNames else {
                     cont.resume(throwing: Failure.modelMissing)
                     return
                 }
-                cont.resume(returning: self.run(pb))
+                cont.resume(returning: self.run(pb, photo: usePhoto, names: useNames))
             }
         }
     }
@@ -112,13 +115,15 @@ final class CarRecognizer {
         var body = ""
     }
 
-    private func run(_ pb: CVPixelBuffer) -> Guess? {
+    private func run(_ pb: CVPixelBuffer, photo: Bool, names: Bool) -> Guess? {
         let w = CGFloat(CVPixelBufferGetWidth(pb))
         let h = CGFloat(CVPixelBufferGetHeight(pb))
         let aspect = w / h // < 1 for portrait frames
 
-        let vmmr: [String: Vote] = classifier.map { classify($0, pb, aspect: aspect) } ?? [:]
-        let named: [String: Vote] = clip.map { match($0, pb, aspect: aspect) } ?? [:]
+        let vmmr: [String: Vote] = photo ? (classifier.map { classify($0, pb, aspect: aspect) } ?? [:]) : [:]
+        let named: [String: Vote] = names ? (clip.map { match($0, pb, aspect: aspect) } ?? [:]) : [:]
+        // Only one model switched on: it gets the whole vote.
+        let blend = photo && names ? self.blend : (photo ? 1.0 : 0.0)
 
         var bestKey = ""
         var bestScore = 0.0

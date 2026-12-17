@@ -7,43 +7,48 @@ struct SettingsView: View {
     @State private var geminiText = ""
     @State private var saved = false
 
+    /// A switch for one method that can't turn off the last one that's on.
+    private func method(_ path: ReferenceWritableKeyPath<AppSettings, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { settings[keyPath: path] },
+            set: { on in
+                if !on && settings.enabledCount <= 1 { return }
+                settings[keyPath: path] = on
+            }
+        )
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Recognition", selection: $settings.recognition) {
-                        ForEach(Recognition.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    MethodToggle(title: "Photo model", detail: "Offline · free · best for cars up to 2020",
+                                 isOn: method(\.usePhotoModel))
+                    MethodToggle(title: "Name matcher", detail: "Offline · free · knows 1,200+ US models up to 2026",
+                                 isOn: method(\.useNameMatcher))
+                    MethodToggle(title: "Gemini", detail: settings.hasGeminiKey ? "Online · free key · daily limit" : "Online · needs a free key (below)",
+                                 isOn: method(\.useGemini))
+                    MethodToggle(title: "Claude", detail: settings.hasKey ? "Online · paid key" : "Online · needs a paid key (below)",
+                                 isOn: method(\.useClaude))
                 } header: {
-                    Text("Car recognition")
+                    Text("Recognition methods")
                 } footer: {
-                    switch settings.recognition {
-                    case .onDevice:
-                        Text("Free and offline. Two models on your iPhone: one trained on 8,949 make/model/year photos (1913–2020), and an image-text model matched against 1,200+ US car models from 1992 up to this year's cars.")
-                    case .gemini:
-                        Text("Sends each scan photo to Google Gemini. Very accurate for any year, free with a Google AI Studio key (there's a daily limit).")
-                    case .claude:
-                        Text("Sends each scan photo to Claude. Very accurate for any year, but needs a paid Anthropic API key (Claude Pro doesn't include API use).")
-                    }
+                    Text(summary)
                 }
 
-                if settings.recognition == .onDevice {
+                if settings.anyOffline && settings.anyOnline {
                     Section {
-                        Toggle("Ask Gemini when unsure", isOn: $settings.geminiBackup)
-                            .disabled(!settings.hasGeminiKey)
+                        Toggle("Only go online when unsure", isOn: $settings.onlineOnlyWhenUnsure)
                     } footer: {
-                        Text(settings.hasGeminiKey
-                             ? "When the phone isn't confident about a car, the photo is sent to Gemini for a second opinion."
-                             : "Add a free Gemini key below to use Gemini as a backup.")
+                        Text(settings.onlineOnlyWhenUnsure
+                             ? "The phone answers first; \(onlineNames) only get the photo when it isn't confident. Fastest, and saves your free Gemini limit."
+                             : "Every scan also goes to \(onlineNames), and their answer wins. Slower, most accurate.")
                     }
                 }
 
-                if settings.recognition != .claude {
-                    geminiKeySection
-                }
+                if settings.useGemini { geminiKeySection }
 
-                if settings.recognition == .claude {
+                if settings.useClaude {
                     claudeKeySection
                     Section {
                         Picker("Model", selection: $settings.model) {
@@ -69,7 +74,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Text("Car models: \"vehicle-classifier\" by Jordo23 (MIT), trained on VMMRdb; SigLIP by Google (Apache-2.0); US model list from us-car-models-data by abhionlyone (CC BY 4.0). Car badges: car-logos-dataset by filippofilip95.")
+                    Text("Photo model: \"vehicle-classifier\" by Jordo23 (MIT), trained on VMMRdb. Name matcher: SigLIP by Google (Apache-2.0) with the US model list from us-car-models-data by abhionlyone (CC BY 4.0). Car badges: car-logos-dataset by filippofilip95.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } header: {
@@ -88,6 +93,29 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private var onlineNames: String {
+        [settings.useGemini ? "Gemini" : nil, settings.useClaude ? "Claude" : nil]
+            .compactMap { $0 }.joined(separator: " and ")
+    }
+
+    private var summary: String {
+        var parts: [String] = []
+        switch (settings.usePhotoModel, settings.useNameMatcher) {
+        case (true, true): parts.append("Both offline models vote together on your iPhone.")
+        case (true, false): parts.append("The photo model runs on your iPhone.")
+        case (false, true): parts.append("The name matcher runs on your iPhone.")
+        default: break
+        }
+        if settings.useGemini && settings.useClaude {
+            parts.append("Gemini is asked first; Claude takes over if Gemini fails.")
+        }
+        if settings.missingKey {
+            parts.append("Add a key below for the online method you switched on.")
+        }
+        parts.append("At least one method stays on.")
+        return parts.joined(separator: " ")
     }
 
     private var geminiKeySection: some View {
@@ -110,7 +138,7 @@ struct SettingsView: View {
         } header: {
             Text("Gemini API key (free)")
         } footer: {
-            Text("Get one free at aistudio.google.com → Get API key. No card needed. Stored in the iOS Keychain and only sent to Google.")
+            Text("Get one free at aistudio.google.com/apikey. No card needed; skip any billing setup. Stored in the iOS Keychain and only sent to Google.")
         }
     }
 
@@ -134,7 +162,23 @@ struct SettingsView: View {
         } header: {
             Text("Anthropic API key")
         } footer: {
-            Text("Create one at console.anthropic.com → API Keys. Stored in the iOS Keychain and only sent to api.anthropic.com.")
+            Text("Create one at console.anthropic.com → API Keys (pay as you go). Stored in the iOS Keychain and only sent to api.anthropic.com.")
+        }
+    }
+}
+
+/// One recognition method: name, one-line description, switch.
+private struct MethodToggle: View {
+    let title: String
+    let detail: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }

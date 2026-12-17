@@ -75,7 +75,7 @@ final class ScanModel: ObservableObject {
         phase = .holding
         message = nil
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if let s = settings, s.hasGeminiKey, s.recognition == .gemini || (s.recognition == .onDevice && s.geminiBackup) {
+        if let s = settings, s.useGemini, s.hasGeminiKey {
             GeminiClient.warmUp() // connect to Google while the flower animates
         }
 
@@ -189,12 +189,17 @@ final class ScanModel: ObservableObject {
             if self.phase == .burst { self.phase = .loading }
         }
 
-        let mode = settings?.recognition ?? .onDevice
+        // Which methods are on (Settings → Recognition methods).
+        let usePhoto = settings?.usePhotoModel ?? true
+        let useNames = settings?.useNameMatcher ?? true
+        let offline = usePhoto || useNames
         let claudeModel = settings?.model ?? .opus
-        let canAskGemini = settings?.hasGeminiKey ?? false
-        let geminiBackup = (settings?.geminiBackup ?? false) && canAskGemini
-        let needsPhoto = mode != .onDevice || geminiBackup
-        let photoEdge: CGFloat = mode == .claude ? 1280 : 768
+        let askGemini = (settings?.useGemini ?? false) && (settings?.hasGeminiKey ?? false)
+        let askClaude = (settings?.useClaude ?? false) && (settings?.hasKey ?? false)
+        let onlineOnlyWhenUnsure = offline && (settings?.onlineOnlyWhenUnsure ?? true)
+        let missingKey = settings?.missingKey ?? false
+        let needsPhoto = askGemini || askClaude
+        let photoEdge: CGFloat = askClaude && !askGemini ? 1280 : 768
         // The first scan after installing can wait while iOS prepares the models; after that it's quick.
         let onDeviceLimit: Double = CarRecognizer.shared.isReady ? 10 : 45
 
@@ -208,38 +213,47 @@ final class ScanModel: ObservableObject {
                 return (t, p)
             }.value
             do {
-                let ident: VehicleID?
-                switch mode {
-                case .claude:
-                    guard let photo else { throw CarRecognizer.Failure.modelMissing }
-                    let id = try await withTimeout(60) { try await ClaudeClient.identify(jpeg: photo, model: claudeModel) }
-                    ident = id.vehicleFound ? id : nil
-                case .gemini:
-                    guard let photo else { throw CarRecognizer.Failure.modelMissing }
-                    let id = try await withTimeout(25) { try await GeminiClient.identify(jpeg: photo) }
-                    ident = id.vehicleFound ? id : nil
-                case .onDevice:
-                    var deviceError: Error?
-                    var guess: CarRecognizer.Guess?
+                // 1. Offline models (whichever are on), blended.
+                var guess: CarRecognizer.Guess?
+                var lastError: Error?
+                if offline {
                     do {
-                        guess = try await withTimeout(onDeviceLimit) { try await CarRecognizer.shared.identify(pb) }
-                    } catch {
-                        deviceError = error
-                    }
-                    if geminiBackup, let photo, (guess?.confidence ?? 0) < Self.backupBelow {
-                        // The phone isn't sure (or the car is newer than it knows): ask Gemini.
-                        do {
-                            let id = try await withTimeout(25) { try await GeminiClient.identify(jpeg: photo) }
-                            ident = id.vehicleFound ? id : guess.map(CarFacts.vehicle(from:))
-                        } catch {
-                            guard let guess else { throw deviceError ?? error }
-                            ident = CarFacts.vehicle(from: guess)
+                        guess = try await withTimeout(onDeviceLimit) {
+                            try await CarRecognizer.shared.identify(pb, photo: usePhoto, names: useNames)
                         }
-                    } else if let deviceError {
-                        throw deviceError
-                    } else {
-                        ident = guess.map(CarFacts.vehicle(from:))
+                    } catch {
+                        lastError = error
                     }
+                }
+                var ident: VehicleID? = guess.map(CarFacts.vehicle(from:))
+
+                // 2. Online services: always if nothing offline is on (or "only when unsure" is off),
+                //    otherwise only when the phone isn't confident. Gemini (free) first, then Claude.
+                let unsure = (guess?.confidence ?? 0) < Self.backupBelow
+                if let photo, !onlineOnlyWhenUnsure || unsure {
+                    var services: [() async throws -> VehicleID] = []
+                    if askGemini { services.append { try await withTimeout(25) { try await GeminiClient.identify(jpeg: photo) } } }
+                    if askClaude {
+                        services.append { try await withTimeout(60) { try await ClaudeClient.identify(jpeg: photo, model: claudeModel) } }
+                    }
+                    for ask in services {
+                        do {
+                            let id = try await ask()
+                            if id.vehicleFound {
+                                ident = id
+                                break
+                            }
+                        } catch {
+                            lastError = error
+                        }
+                    }
+                }
+
+                if ident == nil {
+                    if !offline && !needsPhoto && missingKey {
+                        throw ScanSetupError.missingKey
+                    }
+                    if let lastError { throw lastError }
                 }
                 guard self.holdToken == token else { return }
                 guard let ident else {
@@ -380,4 +394,9 @@ func withTimeout<T>(_ seconds: Double, _ op: @escaping () async throws -> T) asy
             }
         }
     }
+}
+
+enum ScanSetupError: LocalizedError {
+    case missingKey
+    var errorDescription: String? { "ADD YOUR API KEY IN SETTINGS" }
 }

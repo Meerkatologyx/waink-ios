@@ -24,18 +24,6 @@ enum ClaudeModel: String, CaseIterable, Identifiable {
     }
 }
 
-enum Recognition: String, CaseIterable, Identifiable {
-    case onDevice, gemini, claude
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .onDevice: return "On-device"
-        case .gemini: return "Gemini"
-        case .claude: return "Claude"
-        }
-    }
-}
-
 final class AppSettings: ObservableObject {
     @Published var hasKey: Bool = Keychain.load(Keychain.anthropic) != nil
     @Published var hasGeminiKey: Bool = Keychain.load(Keychain.gemini) != nil
@@ -46,25 +34,47 @@ final class AppSettings: ObservableObject {
     @Published var parodyBrands: Bool {
         didSet { UserDefaults.standard.set(parodyBrands, forKey: "waink.parodyBrands") }
     }
-    /// How cars are identified. On-device is free and offline (the default).
-    @Published var recognition: Recognition {
-        didSet { UserDefaults.standard.set(recognition.rawValue, forKey: "waink.recognition") }
-    }
-    /// On-device mode: ask Gemini (free key) when the phone isn't sure.
-    @Published var geminiBackup: Bool {
-        didSet { UserDefaults.standard.set(geminiBackup, forKey: "waink.geminiBackup") }
-    }
+    // Which recognition methods are switched on (any mix; at least one).
+    /// VMMRdb photo classifier: offline, best up to 2020.
+    @Published var usePhotoModel: Bool { didSet { save(usePhotoModel, "waink.m.photo") } }
+    /// SigLIP name matcher over the US model list: offline, knows newer cars.
+    @Published var useNameMatcher: Bool { didSet { save(useNameMatcher, "waink.m.names") } }
+    /// Gemini API (free key).
+    @Published var useGemini: Bool { didSet { save(useGemini, "waink.m.gemini") } }
+    /// Claude API (paid key).
+    @Published var useClaude: Bool { didSet { save(useClaude, "waink.m.claude") } }
+    /// With an offline method also on: only ask the online ones when the phone isn't sure.
+    @Published var onlineOnlyWhenUnsure: Bool { didSet { save(onlineOnlyWhenUnsure, "waink.m.unsure") } }
+
+    var anyOffline: Bool { usePhotoModel || useNameMatcher }
+    var anyOnline: Bool { useGemini || useClaude }
+    var enabledCount: Int { [usePhotoModel, useNameMatcher, useGemini, useClaude].filter { $0 }.count }
+    /// A switched-on online method has no key yet.
+    var missingKey: Bool { (useGemini && !hasGeminiKey) || (useClaude && !hasKey) }
+
+    private func save(_ v: Bool, _ k: String) { UserDefaults.standard.set(v, forKey: k) }
 
     init() {
         let d = UserDefaults.standard
         model = ClaudeModel(rawValue: d.string(forKey: "waink.model") ?? "") ?? .opus
         parodyBrands = d.bool(forKey: "waink.parodyBrands")
-        if let r = d.string(forKey: "waink.recognition"), let rec = Recognition(rawValue: r) {
-            recognition = rec
+        if d.object(forKey: "waink.m.photo") != nil {
+            usePhotoModel = d.bool(forKey: "waink.m.photo")
+            useNameMatcher = d.bool(forKey: "waink.m.names")
+            useGemini = d.bool(forKey: "waink.m.gemini")
+            useClaude = d.bool(forKey: "waink.m.claude")
+            onlineOnlyWhenUnsure = d.bool(forKey: "waink.m.unsure")
         } else {
-            recognition = d.bool(forKey: "waink.useClaude") ? .claude : .onDevice
+            // Carry over the old single choice (On-device / Gemini / Claude + "ask Gemini when unsure").
+            let old = d.string(forKey: "waink.recognition") ?? (d.bool(forKey: "waink.useClaude") ? "claude" : "onDevice")
+            let backup = d.object(forKey: "waink.geminiBackup") as? Bool ?? true
+            let hasGemini = Keychain.load(Keychain.gemini) != nil
+            usePhotoModel = old == "onDevice"
+            useNameMatcher = old == "onDevice"
+            useGemini = old == "gemini" || (old == "onDevice" && backup && hasGemini)
+            useClaude = old == "claude"
+            onlineOnlyWhenUnsure = true
         }
-        geminiBackup = d.object(forKey: "waink.geminiBackup") as? Bool ?? true
     }
 
     func setKey(_ key: String) {
