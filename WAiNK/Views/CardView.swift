@@ -97,7 +97,7 @@ struct CardView: View {
             switch page {
             case 0:
                 row("ACCESS", card.access.rawValue, icon: accessIcon)
-                row("SECURITY", card.security.rawValue, icon: card.security == .alarmed ? RowIcon(.alarm, W.red) : nil)
+                row("SECURITY", card.security.rawValue, icon: card.security == .alarmed ? RowIcon(asset: "Icon-alarmed") : nil)
                 row("TRACKER", card.tracker.rawValue, icon: trackerIcon)
                 row("SELL VALUE", VehicleCard.dollars(card.sellValue))
                 row("COST TO REGISTER", VehicleCard.dollars(card.registerCost), last: true)
@@ -120,14 +120,13 @@ struct CardView: View {
         .padding(.vertical, 4)
     }
 
-    /// A drawn glyph, or an SF Symbol where there isn't one.
+    /// One of the custom icons in the asset catalog, or an SF Symbol where there isn't one.
     struct RowIcon {
-        var glyph: RowGlyph?
+        var asset: String?
         var symbol: String = ""
-        let color: Color
-        init(_ glyph: RowGlyph, _ color: Color) {
-            self.glyph = glyph
-            self.color = color
+        var color: Color = .white
+        init(asset: String) {
+            self.asset = asset
         }
         init(symbol: String, _ color: Color) {
             self.symbol = symbol
@@ -137,17 +136,17 @@ struct CardView: View {
 
     private var accessIcon: RowIcon {
         switch card.access {
-        case .locked: return RowIcon(.key, W.red)
+        case .locked: return RowIcon(asset: "Icon-locked")
         case .unlocked: return RowIcon(symbol: "lock.open.fill", W.green)
-        case .keyCloner: return RowIcon(.keyCloner, W.red)
+        case .keyCloner: return RowIcon(asset: "Icon-key-cloner")
         }
     }
 
     private var trackerIcon: RowIcon? {
         switch card.tracker {
         case .none: return nil
-        case .standard: return RowIcon(.pin, W.orange)
-        case .advanced: return RowIcon(.pin, W.red)
+        case .standard: return RowIcon(asset: "Icon-tracker-standard") // orange
+        case .advanced: return RowIcon(asset: "Icon-tracker-advanced") // red
         }
     }
 
@@ -161,9 +160,12 @@ struct CardView: View {
                     ZStack {
                         Circle().fill(W.iconDisc)
                         Circle().stroke(Color.white.opacity(0.08), lineWidth: 1)
-                        if let glyph = icon.glyph {
-                            RowGlyphView(glyph: glyph, color: icon.color)
-                                .padding(7)
+                        if let asset = icon.asset {
+                            Image(asset)
+                                .resizable()
+                                .interpolation(.high)
+                                .scaledToFit()
+                                .padding(6)
                         } else {
                             Image(systemName: icon.symbol)
                                 .font(.system(size: 14, weight: .bold))
