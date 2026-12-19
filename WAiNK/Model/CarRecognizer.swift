@@ -87,8 +87,9 @@ final class CarRecognizer {
     }
 
     /// Identifies the car in the middle of a portrait camera frame. Returns nil if nothing car-like is there.
-    /// `photo` and `names` pick which of the two models take part.
-    func identify(_ pb: CVPixelBuffer, photo: Bool = true, names: Bool = true) async throws -> Guess? {
+    /// `photo` and `names` pick which of the two models take part. `focus` is where the car is
+    /// (fractions, top-left origin); without it the models look around the middle of the frame.
+    func identify(_ pb: CVPixelBuffer, photo: Bool = true, names: Bool = true, focus: CGRect? = nil) async throws -> Guess? {
         try await withCheckedThrowingContinuation { cont in
             queue.async {
                 self.load()
@@ -98,7 +99,7 @@ final class CarRecognizer {
                     cont.resume(throwing: Failure.modelMissing)
                     return
                 }
-                cont.resume(returning: self.run(pb, photo: usePhoto, names: useNames))
+                cont.resume(returning: self.run(pb, photo: usePhoto, names: useNames, focus: focus))
             }
         }
     }
@@ -115,13 +116,26 @@ final class CarRecognizer {
         var body = ""
     }
 
-    private func run(_ pb: CVPixelBuffer, photo: Bool, names: Bool) -> Guess? {
+    private func run(_ pb: CVPixelBuffer, photo: Bool, names: Bool, focus: CGRect?) -> Guess? {
         let w = CGFloat(CVPixelBufferGetWidth(pb))
         let h = CGFloat(CVPixelBufferGetHeight(pb))
         let aspect = w / h // < 1 for portrait frames
 
-        let vmmr: [String: Vote] = photo ? (classifier.map { classify($0, pb, aspect: aspect) } ?? [:]) : [:]
-        let named: [String: Vote] = names ? (clip.map { match($0, pb, aspect: aspect) } ?? [:]) : [:]
+        // Crops for each model: around the car when we know where it is, else around the reticle.
+        let classifyROIs: [CGRect]
+        let matchROIs: [CGRect]
+        if let f = focus {
+            classifyROIs = [Self.vision(Self.padded(f, 0.15)), Self.vision(Self.padded(f, 0.04))]
+            matchROIs = [Self.vision(Self.square(f, pad: 0.15, aspect: aspect)), Self.vision(Self.square(f, pad: 0.03, aspect: aspect))]
+        } else {
+            classifyROIs = [Self.centered(width: 1.0, height: min(1, 0.75 * aspect)),
+                            Self.centered(width: 0.82, height: min(1, 0.82 * aspect))]
+            matchROIs = [Self.centered(width: 1.0, height: min(1, aspect)),
+                         Self.centered(width: 0.72, height: min(1, 0.72 * aspect))]
+        }
+
+        let vmmr: [String: Vote] = photo ? (classifier.map { classify($0, pb, rois: classifyROIs) } ?? [:]) : [:]
+        let named: [String: Vote] = names ? (clip.map { match($0, pb, rois: matchROIs) } ?? [:]) : [:]
         // Only one model switched on: it gets the whole vote.
         let blend = photo && names ? self.blend : (photo ? 1.0 : 0.0)
 
@@ -158,10 +172,34 @@ final class CarRecognizer {
         CGRect(x: (1 - width) / 2, y: (1 - height) / 2, width: width, height: height)
     }
 
+    private static let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    /// A box grown by `pad` of its size on every side, kept inside the frame.
+    static func padded(_ r: CGRect, _ pad: CGFloat) -> CGRect {
+        r.insetBy(dx: -r.width * pad, dy: -r.height * pad).intersection(unit)
+    }
+
+    /// A square (in pixels) around the box, as fractions, slid back inside the frame where it can be.
+    private static func square(_ r: CGRect, pad: CGFloat, aspect: CGFloat) -> CGRect {
+        // In pixels a fraction of the width is `aspect` times a fraction of the height.
+        let sidePx = max(r.width * aspect, r.height) * (1 + 2 * pad) // in units of frame height
+        var w = min(1, sidePx / aspect)
+        var h = min(1, sidePx)
+        let px = min(w * aspect, h) // stay square if one side hit the edge
+        w = px / aspect
+        h = px
+        let x = min(max(r.midX - w / 2, 0), 1 - w)
+        let y = min(max(r.midY - h / 2, 0), 1 - h)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// Top-left fractions -> Vision's bottom-left normalized rect.
+    private static func vision(_ r: CGRect) -> CGRect {
+        CGRect(x: r.minX, y: 1 - r.maxY, width: r.width, height: r.height)
+    }
+
     /// VMMRdb classifier: two crops around the reticle, averaged, summed per make+model.
-    private func classify(_ model: VNCoreMLModel, _ pb: CVPixelBuffer, aspect: CGFloat) -> [String: Vote] {
-        let rois = [Self.centered(width: 1.0, height: min(1, 0.75 * aspect)),
-                    Self.centered(width: 0.82, height: min(1, 0.82 * aspect))]
+    private func classify(_ model: VNCoreMLModel, _ pb: CVPixelBuffer, rois: [CGRect]) -> [String: Vote] {
         var probs: [String: Double] = [:]
         for roi in rois {
             let request = VNCoreMLRequest(model: model)
@@ -193,13 +231,10 @@ final class CarRecognizer {
     }
 
     /// CarCLIP: image embedding vs every US model name, softmax, summed per make+model.
-    private func match(_ model: VNCoreMLModel, _ pb: CVPixelBuffer, aspect: CGFloat) -> [String: Vote] {
+    private func match(_ model: VNCoreMLModel, _ pb: CVPixelBuffer, rois: [CGRect]) -> [String: Vote] {
         let n = clipLabels.count
         let dim = clipDim
         guard n > 0, dim > 0 else { return [:] }
-        // Square crops (in pixels) around the reticle: the full width, and a tighter one.
-        let rois = [Self.centered(width: 1.0, height: min(1, aspect)),
-                    Self.centered(width: 0.72, height: min(1, 0.72 * aspect))]
         var emb = [Float](repeating: 0, count: dim)
         var used = 0
         for roi in rois {

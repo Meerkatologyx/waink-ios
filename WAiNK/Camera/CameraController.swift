@@ -9,6 +9,8 @@ import Vision
 struct CarMask {
     let fill: CGImage
     let edge: CGImage
+    /// Where the car sits in the frame, as fractions with the origin at the top left.
+    var box: CGRect? = nil
 }
 
 /// Runs the back camera, keeps the newest frame, watches for vehicles and cuts out the car.
@@ -237,6 +239,7 @@ final class CameraController: NSObject, ObservableObject, AVCaptureVideoDataOutp
         guard let obs = request.results?.first, !obs.allInstances.isEmpty else { return nil }
 
         let instances = Self.instancesNearCenter(obs.instanceMask) ?? obs.allInstances
+        let box = Self.bounds(of: instances, in: obs.instanceMask)
         guard let scaled = try? obs.generateScaledMaskForImage(forInstances: instances, from: handler) else { return nil }
 
         var base = CIImage(cvPixelBuffer: scaled)
@@ -252,7 +255,42 @@ final class CameraController: NSObject, ObservableObject, AVCaptureVideoDataOutp
 
         guard let fillCG = ciContext.createCGImage(fill, from: extent),
               let edgeCG = ciContext.createCGImage(edge, from: extent) else { return nil }
-        return CarMask(fill: fillCG, edge: edgeCG)
+        return CarMask(fill: fillCG, edge: edgeCG, box: box)
+    }
+
+    /// Same as makeMask, for async code. Gives up (nil) after a few seconds.
+    func mask(for pb: CVPixelBuffer) async -> CarMask? {
+        try? await withTimeout(4) {
+            await withCheckedContinuation { (cont: CheckedContinuation<CarMask?, Never>) in
+                self.visionQueue.async { cont.resume(returning: self.computeMask(pb)) }
+            }
+        }
+    }
+
+    /// The bounding box of the chosen instances, as fractions (top-left origin).
+    private static func bounds(of instances: IndexSet, in labels: CVPixelBuffer) -> CGRect? {
+        CVPixelBufferLockBaseAddress(labels, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(labels, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(labels) else { return nil }
+        let w = CVPixelBufferGetWidth(labels)
+        let h = CVPixelBufferGetHeight(labels)
+        let row = CVPixelBufferGetBytesPerRow(labels)
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        var wanted = [Bool](repeating: false, count: 256)
+        for i in instances where i >= 0 && i < 256 { wanted[i] = true }
+        var x0 = w, y0 = h, x1 = -1, y1 = -1
+        for y in 0..<h {
+            let line = bytes + y * row
+            for x in 0..<w where wanted[Int(line[x])] && line[x] != 0 {
+                if x < x0 { x0 = x }
+                if x > x1 { x1 = x }
+                if y < y0 { y0 = y }
+                if y > y1 { y1 = y }
+            }
+        }
+        guard x1 >= x0, y1 >= y0 else { return nil }
+        return CGRect(x: CGFloat(x0) / CGFloat(w), y: CGFloat(y0) / CGFloat(h),
+                      width: CGFloat(x1 - x0 + 1) / CGFloat(w), height: CGFloat(y1 - y0 + 1) / CGFloat(h))
     }
 
     /// Picks the instance label that covers most of the reticle area.
@@ -280,6 +318,24 @@ final class CameraController: NSObject, ObservableObject, AVCaptureVideoDataOutp
     }
 
     // MARK: Images
+
+    /// A JPEG of the frame, cut down to `crop` (fractions, top-left origin) when given.
+    func jpeg(from pb: CVPixelBuffer, crop: CGRect?, maxEdge: CGFloat, quality: CGFloat) -> Data? {
+        var ci = CIImage(cvPixelBuffer: pb)
+        let full = ci.extent
+        if let c = crop {
+            // Core Image counts y from the bottom.
+            let r = CGRect(x: full.minX + c.minX * full.width, y: full.minY + (1 - c.maxY) * full.height,
+                           width: c.width * full.width, height: c.height * full.height).integral.intersection(full)
+            if r.width > 32, r.height > 32 {
+                ci = ci.cropped(to: r).transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY))
+            }
+        }
+        let scale = min(1, maxEdge / max(ci.extent.width, ci.extent.height))
+        let scaled = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let cg = ciContext.createCGImage(scaled, from: scaled.extent.integral) else { return nil }
+        return UIImage(cgImage: cg).jpegData(compressionQuality: quality)
+    }
 
     func cgImage(from pb: CVPixelBuffer, maxEdge: CGFloat) -> CGImage? {
         let ci = CIImage(cvPixelBuffer: pb)

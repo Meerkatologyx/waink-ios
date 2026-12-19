@@ -97,7 +97,7 @@ struct CardView: View {
             switch page {
             case 0:
                 row("ACCESS", card.access.rawValue, icon: accessIcon)
-                row("SECURITY", card.security.rawValue, icon: card.security == .alarmed ? RowIcon("exclamationmark.shield.fill", W.red) : nil)
+                row("SECURITY", card.security.rawValue, icon: card.security == .alarmed ? RowIcon(.alarm, W.red) : nil)
                 row("TRACKER", card.tracker.rawValue, icon: trackerIcon)
                 row("SELL VALUE", VehicleCard.dollars(card.sellValue))
                 row("COST TO REGISTER", VehicleCard.dollars(card.registerCost), last: true)
@@ -120,30 +120,34 @@ struct CardView: View {
         .padding(.vertical, 4)
     }
 
+    /// A drawn glyph, or an SF Symbol where there isn't one.
     struct RowIcon {
-        let symbol: String
+        var glyph: RowGlyph?
+        var symbol: String = ""
         let color: Color
-        var angle: Double = 0
-        init(_ symbol: String, _ color: Color, angle: Double = 0) {
+        init(_ glyph: RowGlyph, _ color: Color) {
+            self.glyph = glyph
+            self.color = color
+        }
+        init(symbol: String, _ color: Color) {
             self.symbol = symbol
             self.color = color
-            self.angle = angle
         }
     }
 
     private var accessIcon: RowIcon {
         switch card.access {
-        case .locked: return RowIcon("key.horizontal.fill", W.red, angle: 135)
-        case .unlocked: return RowIcon("lock.open.fill", W.green)
-        case .keyCloner: return RowIcon("wave.3.right", W.orange)
+        case .locked: return RowIcon(.key, W.red)
+        case .unlocked: return RowIcon(symbol: "lock.open.fill", W.green)
+        case .keyCloner: return RowIcon(.keyCloner, W.red)
         }
     }
 
     private var trackerIcon: RowIcon? {
         switch card.tracker {
         case .none: return nil
-        case .standard: return RowIcon("location.fill", W.orange)
-        case .advanced: return RowIcon("location.fill", W.red)
+        case .standard: return RowIcon(.pin, W.orange)
+        case .advanced: return RowIcon(.pin, W.red)
         }
     }
 
@@ -157,10 +161,14 @@ struct CardView: View {
                     ZStack {
                         Circle().fill(W.iconDisc)
                         Circle().stroke(Color.white.opacity(0.08), lineWidth: 1)
-                        Image(systemName: icon.symbol)
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(icon.color)
-                            .rotationEffect(.degrees(icon.angle))
+                        if let glyph = icon.glyph {
+                            RowGlyphView(glyph: glyph, color: icon.color)
+                                .padding(7)
+                        } else {
+                            Image(systemName: icon.symbol)
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(icon.color)
+                        }
                     }
                     .frame(width: 32, height: 32)
                 }
