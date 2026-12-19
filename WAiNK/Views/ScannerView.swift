@@ -135,7 +135,7 @@ struct ScannerView: View {
     private var earlyName: String? {
         guard let v = scan.early else { return nil }
         let make = settings.parodyBrands ? (ParodyBrands.name(for: v.make, slug: v.logoSlug) ?? v.make) : v.make
-        let name = "(make) (v.model)".trimmingCharacters(in: .whitespaces)
+        let name = [make, v.model].filter { !$0.isEmpty }.joined(separator: " ")
         return name.isEmpty ? nil : name
     }
 
