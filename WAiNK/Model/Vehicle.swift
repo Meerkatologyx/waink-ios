@@ -81,33 +81,26 @@ struct VehicleCard: Codable, Identifiable, Equatable {
         return "$" + (f.string(from: NSNumber(value: v)) ?? "\(v)")
     }
 
-    /// Builds a card from Claude's answer. ACCESS, SECURITY and TRACKER describe one particular
-    /// parked car, which no photo can show, so they are rolled here, weighted by the car's class.
+    /// Builds a card. ACCESS, SECURITY and TRACKER are game stats: the same for every scan of a
+    /// make, model and year, and plausible for its class and age (newer and pricier cars get the
+    /// tougher ones). They are not a record of any real car's actual locks, alarm or tracker.
     init(scan ident: VehicleID) {
-        var rng = SystemRandomNumberGenerator()
-        func chance(_ p: Double) -> Bool { Double.random(in: 0..<1, using: &rng) < p }
-
         let tier = ident.luxuryTier.uppercased()
         let tierLevel: Int = ["ECONOMY": 0, "STANDARD": 1, "PREMIUM": 2, "LUXURY": 3, "EXOTIC": 4][tier] ?? 1
-        let old = ident.year > 0 && ident.year < 1995
+        var seeded = SeededRNG(seed: CarFacts.fnv("stats|" + ident.make.lowercased() + "|" + ident.model.lowercased() + "|" + String(ident.year)))
+        func shift() -> Int { Int(seeded.next() % 5) - 2 } // each model a couple of years either way
+        let y = ident.year > 1900 ? ident.year : CarFacts.currentYear - 8
 
-        if ident.keyless {
-            access = .keyCloner
-        } else {
-            access = chance(old ? 0.22 : 0.12) ? .unlocked : .locked
-        }
+        // From which model year each class gets it: economy, standard, premium, luxury, exotic.
+        let keylessFrom = [2016, 2012, 2007, 2005, 2003][tierLevel]
+        let alarmFrom = [2010, 2004, 1996, 1992, 1980][tierLevel]
+        let trackerFrom = [2018, 2014, 2008, 2004, 1998][tierLevel]
+        let advancedFrom = [9999, 2022, 2016, 2010, 2005][tierLevel]
 
-        let alarmOdds = [0.35, 0.55, 0.8, 0.95, 1.0][tierLevel] - (old ? 0.15 : 0)
-        security = chance(alarmOdds) ? .alarmed : .none
-
-        switch tierLevel {
-        case 0: tracker = chance(0.1) ? .standard : .none
-        case 1: tracker = chance(0.25) ? .standard : .none
-        case 2: tracker = chance(0.6) ? .standard : (chance(0.3) ? .advanced : .none)
-        case 3: tracker = chance(0.55) ? .advanced : .standard
-        default: tracker = .advanced
-        }
-        if old && tracker == .advanced { tracker = .standard }
+        access = y + shift() >= keylessFrom ? .keyCloner : (y < 1975 ? .unlocked : .locked)
+        security = y + shift() >= alarmFrom ? .alarmed : .none
+        let ty = y + shift()
+        tracker = ty >= advancedFrom ? .advanced : (ty >= trackerFrom ? .standard : .none)
 
         make = ident.make
         model = ident.model

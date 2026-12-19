@@ -104,7 +104,6 @@ enum CarFacts {
         let key = make.lowercased()
         let name = " " + (make + " " + model).lowercased() + " "
         let modelName = " " + model.lowercased() + " "
-        var rng = SystemRandomNumberGenerator()
         // Seeded per model so a model always shares its fee and core stats.
         var seeded = SeededRNG(seed: fnv(make.lowercased() + "|" + model.lowercased()))
 
@@ -129,11 +128,14 @@ enum CarFacts {
         if tier == 4, body != "SUV" { body = "SUPER" }
         if key == "can-am" || key == "polaris" { body = "SPORT" }
 
-        let age = year > 1900 ? max(0, currentYear - year) : 12
+        // No year (Show year off): treat it as a typical age.
+        let age = year > 1900 ? max(0, currentYear - year) : 8
+        // The same car (make, model, year) always rolls the same condition, so its value is stable.
+        var carSeed = SeededRNG(seed: fnv(make.lowercased() + "|" + model.lowercased() + "|" + String(year)))
 
         // Era.
         let decade = year > 1900 ? "\(year / 10 * 10)s" : ""
-        let condition = rollCondition(age: age, rng: &rng)
+        let condition = rollCondition(age: age, rng: &carSeed)
         var stage: String
         switch age {
         case ..<10: stage = "CURRENT"
@@ -142,27 +144,26 @@ enum CarFacts {
         }
         let era = decade.isEmpty ? stage : "\(decade) \(stage)"
 
-        // Value.
-        let baseNews: [Double] = [17_000, 27_000, 45_000, 90_000, 260_000]
-        let baseNew = baseNews[tier]
-        let bodyMult: [String: Double] = ["SUV": 1.15, "TRUCK": 1.1, "VAN": 1.05, "SPORT": 1.3, "MUSCLE": 1.1,
-                                          "SUPER": 1.6, "COMPACT": 0.8, "CONVERTIBLE": 1.1, "COUPE": 1.0]
-        var value = baseNew * (bodyMult[body] ?? 1)
-        value *= max(0.06, pow(0.86, Double(age)))
-        if age >= 30 {
-            let collectibles: [String: Double] = ["MUSCLE": 2.2, "SPORT": 1.8, "SUPER": 1.5, "CONVERTIBLE": 1.5]
-            let collectible = collectibles[body] ?? 1.0
-            value = max(value, baseNew * 0.16 * collectible)
+        // Value: the model's new price (built-in table) aged by how that kind of car holds value.
+        // Unknown models fall back to a price from brand class and body type.
+        var value: Double
+        if let p = CarPrices.lookup(make: make, model: model) {
+            value = p.newPrice * CarPrices.retention(age: age, kind: p.kind)
+        } else {
+            let baseNews: [Double] = [17_000, 27_000, 45_000, 90_000, 260_000]
+            let baseNew = baseNews[tier]
+            let bodyMult: [String: Double] = ["SUV": 1.15, "TRUCK": 1.1, "VAN": 1.05, "SPORT": 1.3, "MUSCLE": 1.1,
+                                              "SUPER": 1.6, "COMPACT": 0.8, "CONVERTIBLE": 1.1, "COUPE": 1.0]
+            let kind = ["SPORT": "s", "MUSCLE": "s", "SUPER": "s", "TRUCK": "h"][body] ?? (tier >= 2 ? "l" : "n")
+            value = baseNew * (bodyMult[body] ?? 1) * CarPrices.retention(age: age, kind: kind)
         }
-        let condMults: [String: Double] = ["SCRAP": 0.35, "POOR": 0.7, "AVERAGE": 1.0, "GOOD": 1.15, "TOP": 1.35]
-        let condMult = condMults[condition] ?? 1.0
-        let sell = round5(value * Double.random(in: 0.08...0.14, using: &rng) * condMult)
+        value = max(value, 900)
 
-        let feeRange: [ClosedRange<Double>] = [700...3_500, 1_400...7_000, 3_000...15_000, 15_000...45_000, 40_000...90_000]
-        var fee = Double.random(in: feeRange[tier], using: &seeded)
-        if body == "SPORT" || body == "MUSCLE" { fee *= 1.4 }
-        if age > 25 { fee *= 0.8 }
-        let register = Int((fee / 50).rounded()) * 50
+        // Cost to Register = what this one is worth (its condition moves it a little);
+        // Sell Value keeps the game's share of that ($10,000 of $87,400).
+        let condMults: [String: Double] = ["SCRAP": 0.5, "POOR": 0.8, "AVERAGE": 1.0, "GOOD": 1.08, "TOP": 1.18]
+        let register = Int((value * (condMults[condition] ?? 1.0) / 50).rounded()) * 50
+        let sell = max(100, round5(Double(register) * 0.1144))
 
         // Stats (0-100).
         let speedBase: [String: Double] = ["SEDAN": 50, "COMPACT": 42, "SUV": 45, "TRUCK": 44, "VAN": 36,
@@ -254,7 +255,7 @@ enum CarFacts {
         )
     }
 
-    private static func rollCondition(age: Int, rng: inout SystemRandomNumberGenerator) -> String {
+    private static func rollCondition<R: RandomNumberGenerator>(age: Int, rng: inout R) -> String {
         let table: [(String, Double)]
         switch age {
         case ..<5: table = [("TOP", 40), ("GOOD", 45), ("AVERAGE", 15)]
@@ -273,13 +274,94 @@ enum CarFacts {
     private static func clamp(_ v: Double) -> Int { Int(min(100, max(1, v.rounded()))) }
     private static func round5(_ v: Double) -> Int { Int((v / 5).rounded()) * 5 }
 
-    private static func fnv(_ s: String) -> UInt64 {
+    static func fnv(_ s: String) -> UInt64 {
         var h: UInt64 = 0xcbf29ce484222325
         for b in s.utf8 {
             h ^= UInt64(b)
             h = h &* 0x100000001b3
         }
         return h
+    }
+}
+
+/// New prices from car_prices.json, and how each kind of car loses (or gains) value with age.
+enum CarPrices {
+    struct Price {
+        let newPrice: Double // today's dollars
+        let kind: String     // h holds, n normal, l luxury, e electric, s enthusiast, c collectible
+    }
+
+    /// make -> model key -> price. Keys are lowercase letters and digits only.
+    private static let table: [String: [String: Price]] = {
+        guard let url = Bundle.main.url(forResource: "car_prices", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [:] }
+        var out: [String: [String: Price]] = [:]
+        for (make, value) in json {
+            guard let models = value as? [String: Any] else { continue }
+            var m: [String: Price] = [:]
+            for (key, entry) in models {
+                guard let pair = entry as? [Any], pair.count == 2,
+                      let k = (pair[0] as? NSNumber)?.doubleValue, let kind = pair[1] as? String else { continue }
+                m[key] = Price(newPrice: k * 1000, kind: kind)
+            }
+            out[make] = m
+        }
+        return out
+    }()
+
+    private static let makeAliases: [String: String] = [
+        "mercedes": "mercedes-benz", "mercedes benz": "mercedes-benz", "chevy": "chevrolet",
+        "vw": "volkswagen", "landrover": "land rover", "land-rover": "land rover", "rolls royce": "rolls-royce",
+        "alfa": "alfa romeo", "alfa-romeo": "alfa romeo", "aston": "aston martin", "aston-martin": "aston martin",
+        "mercedes-amg": "mercedes-benz", "amg": "mercedes-benz", "range rover": "land rover",
+    ]
+
+    private static func key(_ s: String) -> String { String(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
+
+    /// Finds the model's price: an exact name, else the longest listed name the model starts with
+    /// ("silverado1500crewcab" -> "silverado1500"), else the shortest listed name starting with it,
+    /// else the make's typical price.
+    static func lookup(make: String, model: String) -> Price? {
+        let mk = make.lowercased().trimmingCharacters(in: .whitespaces)
+        guard let models = table[mk] ?? table[makeAliases[mk] ?? ""] else { return nil }
+        var q = key(model)
+        let brand = makeAliases[mk] ?? mk
+        // "330i" / "M340i" -> 3 Series; "C300" / "GLE 350" -> C-Class / GLE.
+        if brand == "bmw", models[q] == nil {
+            let digits = q.drop { $0 == "m" }.prefix { $0.isNumber }
+            // "330i" (starts with a number) or "m340i" (M plus three digits): the series is the first digit.
+            if let d = digits.first, q.first?.isNumber == true || (q.hasPrefix("m") && digits.count == 3) {
+                q = "\(d)series"
+            }
+        }
+        if brand == "mercedes-benz", models[q] == nil {
+            let letters = String(q.prefix { $0.isLetter })
+            if !letters.isEmpty, letters.count < q.count, models[letters] == nil, models[letters + "class"] != nil {
+                q = letters + "class"
+            }
+        }
+        if let p = models[q] { return p }
+        if let k = models.keys.filter({ $0 != "_" && q.hasPrefix($0) }).max(by: { $0.count < $1.count }) { return models[k] }
+        if !q.isEmpty, let k = models.keys.filter({ $0 != "_" && $0.hasPrefix(q) }).min(by: { $0.count < $1.count }) { return models[k] }
+        return models["_"]
+    }
+
+    /// Share of the new price a car of this kind is worth at `age` years.
+    static func retention(age: Int, kind: String) -> Double {
+        let a = Double(age)
+        func curve(_ first: Double, _ yearly: Double) -> Double { a < 1 ? (1 + first) / 2 : first * pow(yearly, a - 1) }
+        switch kind {
+        case "h": return max(0.12, curve(0.88, 0.93))
+        case "l": return max(0.05, curve(0.80, 0.87))
+        case "e": return max(0.06, curve(0.78, 0.88))
+        case "s": return max(curve(0.88, 0.94), a >= 20 ? 0.25 : 0.2) // enthusiast cars level off
+        case "c":
+            let dep = curve(0.92, 0.95)
+            if a >= 18 { return max(dep, min(1.6, 0.45 + 0.03 * (a - 18))) } // collectibles climb again
+            return max(dep, 0.4)
+        default: return max(0.06, curve(0.84, 0.90))
+        }
     }
 }
 
