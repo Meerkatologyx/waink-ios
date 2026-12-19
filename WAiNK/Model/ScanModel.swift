@@ -36,10 +36,6 @@ final class ScanModel: ObservableObject {
     @Published var edgeOpacity: Double = 0
     @Published private(set) var frozen: CGImage?
 
-    /// The best guess so far, shown under the reticle before the card is ready. `earlySure` is
-    /// false while an online service is still checking it.
-    @Published private(set) var early: VehicleID?
-    @Published private(set) var earlySure = false
 
     static let holdTime: Double = 0.8
 
@@ -248,6 +244,7 @@ final class ScanModel: ObservableObject {
         let askClaude = (settings?.useClaude ?? false) && (settings?.hasKey ?? false)
         let onlineOnlyWhenUnsure = offline && (settings?.onlineOnlyWhenUnsure ?? true)
         let missingKey = settings?.missingKey ?? false
+        let wantYear = settings?.showYear ?? true
         let needsPhoto = askGemini || askClaude
         let photoEdge: CGFloat = askClaude && !askGemini ? 1280 : 768
         // The first scan after installing can wait while iOS prepares the models; after that it's quick.
@@ -284,7 +281,7 @@ final class ScanModel: ObservableObject {
             async let offlineRun = ScanModel.runOffline(pb, on: offline, photo: usePhoto, names: useNames,
                                                         focus: box, limit: onDeviceLimit)
             async let firstOnline = ScanModel.runOnline(onlineNow ? photo : nil, gemini: askGemini, claude: askClaude,
-                                                        model: claudeModel, gate: gate)
+                                                        model: claudeModel, year: wantYear, gate: gate)
 
             var guess: CarRecognizer.Guess?
             var lastError: Error?
@@ -295,16 +292,15 @@ final class ScanModel: ObservableObject {
             var ident: VehicleID? = guess.map(CarFacts.vehicle(from:))
             let unsure = (guess?.confidence ?? 0) < ScanModel.backupBelow
             let onlineLater = photo != nil && !onlineNow && unsure
-            if let ident { self?.showEarly(ident, sure: !onlineNow && !onlineLater, token: token) }
 
             var online = await firstOnline
             if onlineLater {
-                online = await ScanModel.runOnline(photo, gemini: askGemini, claude: askClaude, model: claudeModel, gate: gate)
+                online = await ScanModel.runOnline(photo, gemini: askGemini, claude: askClaude, model: claudeModel,
+                                                   year: wantYear, gate: gate)
             }
             switch online {
             case .success(let id)?:
                 ident = id
-                self?.showEarly(id, sure: true, token: token)
             case .failure(let e)?:
                 if !(e is CancellationError) { lastError = e }
             case nil:
@@ -344,13 +340,13 @@ final class ScanModel: ObservableObject {
 
     /// Gemini (free) first, then Claude. nil when there's nothing to ask or every service said "no car".
     nonisolated private static func runOnline(_ photo: Data?, gemini: Bool, claude: Bool, model: ClaudeModel,
-                                              gate: @escaping @MainActor () async -> Bool) async -> Result<VehicleID, Error>? {
+                                              year: Bool, gate: @escaping @MainActor () async -> Bool) async -> Result<VehicleID, Error>? {
         guard let photo, gemini || claude else { return nil }
         guard await gate() else { return .failure(CancellationError()) }
         var lastError: Error?
         if gemini {
             do {
-                let id = try await withTimeout(25) { try await GeminiClient.identify(jpeg: photo) }
+                let id = try await withTimeout(25) { try await GeminiClient.identify(jpeg: photo, year: year) }
                 if id.vehicleFound { return .success(id) }
             } catch {
                 lastError = error
@@ -368,21 +364,11 @@ final class ScanModel: ObservableObject {
         return lastError.map { .failure($0) }
     }
 
-    private func showEarly(_ id: VehicleID, sure: Bool, token: UUID) {
-        guard holdToken == token, id.vehicleFound, !id.make.isEmpty || !id.model.isEmpty else { return }
-        withAnimation(.easeOut(duration: 0.2)) {
-            early = id
-            earlySure = sure
-        }
-    }
-
     private func resetJob() {
         job?.cancel()
         job = nil
         jobFrame = nil
         jobMask = nil
-        if early != nil { early = nil }
-        earlySure = false
     }
 
     private func show(_ card: VehicleCard, token: UUID) {

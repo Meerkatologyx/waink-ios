@@ -116,8 +116,8 @@ struct ScannerView: View {
                 .opacity(scan.phase == .card ? 0 : 1)
                 .position(x: full.width / 2, y: full.height / 2)
 
-            if scan.phase == .loading || ((scan.phase == .holding || scan.phase == .burst) && scan.early != nil) {
-                LoadingTag(name: earlyName, sure: scan.earlySure)
+            if scan.phase == .loading {
+                LoadingTag()
                     .position(x: full.width / 2, y: full.height / 2 + box.height / 2 + 26)
                     .transition(.opacity)
             }
@@ -131,14 +131,6 @@ struct ScannerView: View {
         .frame(width: full.width, height: full.height)
     }
 
-    /// The guess so far, named the way the card will name it.
-    private var earlyName: String? {
-        guard let v = scan.early else { return nil }
-        let make = settings.parodyBrands ? (ParodyBrands.name(for: v.make, slug: v.logoSlug) ?? v.make) : v.make
-        let name = [make, v.model].filter { !$0.isEmpty }.joined(separator: " ")
-        return name.isEmpty ? nil : name
-    }
-
     // MARK: HUD
 
     private var hud: some View {
@@ -146,7 +138,7 @@ struct ScannerView: View {
             topBar
             Spacer(minLength: 0)
             if let card = scan.card, scan.phase == .card {
-                CardView(card: card, parody: settings.parodyBrands)
+                CardView(card: card, parody: settings.parodyBrands, showYear: settings.showYear)
                     .id(card.id)
                     .padding(.horizontal, 14)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -215,11 +207,8 @@ struct ScannerView: View {
     }
 }
 
-/// Under the reticle while the car is identified: "WAiNKING", then the best guess so far
-/// (with a "?" while an online service is still checking it).
+/// "WAiNKING" under the reticle while the car is identified.
 private struct LoadingTag: View {
-    var name: String? = nil
-    var sure = false
     @State private var spin = false
 
     var body: some View {
@@ -230,12 +219,8 @@ private struct LoadingTag: View {
                 .scaledToFit()
                 .frame(width: 16, height: 16)
                 .rotationEffect(.degrees(spin ? 360 : 0))
-            WText(name.map { sure ? $0 : $0 + "?" } ?? "WAiNKING", size: 18)
-                .lineLimit(1)
-                .minimumScaleFactor(0.55)
-                .contentTransition(.opacity)
+            WText("WAiNKING", size: 18)
         }
-        .frame(maxWidth: 300)
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
         .padding(.vertical, 7)

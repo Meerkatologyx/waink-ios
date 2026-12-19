@@ -74,6 +74,12 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("Show year", isOn: $settings.showYear)
+                } footer: {
+                    Text("Off: cards show just the model, and Gemini doesn't spend time guessing the year.")
+                }
+
+                Section {
                     Text("Photo model: \"vehicle-classifier\" by Jordo23 (MIT), trained on VMMRdb. Name matcher: SigLIP by Google (Apache-2.0) with the US model list from us-car-models-data by abhionlyone (CC BY 4.0). Car badges: car-logos-dataset by filippofilip95.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)

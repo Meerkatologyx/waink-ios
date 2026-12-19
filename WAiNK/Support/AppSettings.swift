@@ -34,6 +34,11 @@ final class AppSettings: ObservableObject {
     @Published var parodyBrands: Bool {
         didSet { UserDefaults.standard.set(parodyBrands, forKey: "waink.parodyBrands") }
     }
+
+    /// Show the model year ('84) on cards. Off: Gemini isn't asked for it either.
+    @Published var showYear: Bool {
+        didSet { UserDefaults.standard.set(showYear, forKey: "waink.showYear") }
+    }
     // Which recognition methods are switched on (any mix; at least one).
     /// VMMRdb photo classifier: offline, best up to 2020.
     @Published var usePhotoModel: Bool { didSet { save(usePhotoModel, "waink.m.photo") } }
@@ -58,6 +63,7 @@ final class AppSettings: ObservableObject {
         let d = UserDefaults.standard
         model = ClaudeModel(rawValue: d.string(forKey: "waink.model") ?? "") ?? .opus
         parodyBrands = d.bool(forKey: "waink.parodyBrands")
+        showYear = d.object(forKey: "waink.showYear") as? Bool ?? true
         if d.object(forKey: "waink.m.photo") != nil {
             usePhotoModel = d.bool(forKey: "waink.m.photo")
             useNameMatcher = d.bool(forKey: "waink.m.names")

@@ -7,6 +7,7 @@ import UIKit
 struct CardView: View {
     let card: VehicleCard
     let parody: Bool
+    var showYear = true
     @State private var page = 0
     @State private var forward = true
 
@@ -80,7 +81,7 @@ struct CardView: View {
                 .offset(x: -14)
             VStack(alignment: .leading, spacing: 1) {
                 WText(makeName, size: 19, color: W.headerMake, shadow: false)
-                WText(card.title, size: 24)
+                WText(card.title(year: showYear), size: 24)
             }
             .padding(.leading, 14)
             .padding(.trailing, headerHeight)

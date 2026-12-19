@@ -53,7 +53,7 @@ enum GeminiClient {
         }
     }
 
-    static func identify(jpeg: Data) async throws -> VehicleID {
+    static func identify(jpeg: Data, year: Bool = true) async throws -> VehicleID {
         guard let key = Keychain.load(Keychain.gemini) else { throw GeminiError.noKey }
         let models = try await candidateModels(key: key)
         let usable = models.filter { !isBlocked($0) }
@@ -62,11 +62,11 @@ enum GeminiClient {
             do {
                 let fast = !noFastMode.contains(model)
                 do {
-                    return try await generate(model: model, jpeg: jpeg, key: key, fast: fast)
+                    return try await generate(model: model, jpeg: jpeg, key: key, fast: fast, year: year)
                 } catch GeminiError.server(400, let msg) where fast && msg.lowercased().contains("think") {
                     // This model doesn't take the "think less" setting: remember, and ask normally.
                     noFastMode.insert(model)
-                    return try await generate(model: model, jpeg: jpeg, key: key, fast: false)
+                    return try await generate(model: model, jpeg: jpeg, key: key, fast: false, year: year)
                 }
             } catch GeminiError.quota {
                 block(model) // skip it for the rest of the day instead of paying for a failed call each scan
@@ -172,23 +172,34 @@ enum GeminiClient {
     If there is no vehicle, set found to false.
     """
 
-    private static func generate(model: String, jpeg: Data, key: String, fast: Bool) async throws -> VehicleID {
+    private static let promptNoYear = """
+    Identify the vehicle closest to the centre of this photo: its real make and model. \
+    Use the common US name for the model, without trim. If there is no vehicle, set found to false.
+    """
+
+    private static func generate(model: String, jpeg: Data, key: String, fast: Bool, year askYear: Bool) async throws -> VehicleID {
         var req = URLRequest(url: URL(string: "\(base)/\(path(model)):generateContent")!)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
 
+        // With the year switched off, Gemini isn't asked to work it out at all.
+        var properties: [String: Any] = [
+            "found": ["type": "BOOLEAN"],
+            "make": ["type": "STRING"],
+            "model": ["type": "STRING"],
+            "body": ["type": "STRING", "enum": bodies],
+        ]
+        var fields = ["found", "make", "model", "body"]
+        if askYear {
+            properties["year"] = ["type": "INTEGER"]
+            fields.insert("year", at: 3)
+        }
         let schema: [String: Any] = [
             "type": "OBJECT",
-            "properties": [
-                "found": ["type": "BOOLEAN"],
-                "make": ["type": "STRING"],
-                "model": ["type": "STRING"],
-                "year": ["type": "INTEGER"],
-                "body": ["type": "STRING", "enum": bodies],
-            ],
-            "required": ["found", "make", "model", "year", "body"],
-            "propertyOrdering": ["found", "make", "model", "year", "body"],
+            "properties": properties,
+            "required": fields,
+            "propertyOrdering": fields,
         ]
         var config: [String: Any] = [
             "responseMimeType": "application/json",
@@ -200,7 +211,7 @@ enum GeminiClient {
             config["thinkingConfig"] = thinking // naming a car doesn't need seconds of thinking
         }
         let image: [String: Any] = ["inlineData": ["mimeType": "image/jpeg", "data": jpeg.base64EncodedString()]]
-        let content: [String: Any] = ["role": "user", "parts": [image, ["text": prompt]]]
+        let content: [String: Any] = ["role": "user", "parts": [image, ["text": askYear ? prompt : promptNoYear]]]
         let body: [String: Any] = ["contents": [content], "generationConfig": config]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -227,7 +238,8 @@ enum GeminiClient {
         let make = (obj["make"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         let name = (obj["model"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         let found = (obj["found"] as? Bool ?? !make.isEmpty) && !make.isEmpty
-        let year = (obj["year"] as? Int) ?? (obj["year"] as? Double).map(Int.init) ?? Calendar.current.component(.year, from: Date())
+        // No year asked for: 0 (the card's stats then use a typical-age car).
+        let year = askYear ? (obj["year"] as? Int) ?? (obj["year"] as? Double).map(Int.init) ?? Calendar.current.component(.year, from: Date()) : 0
         let guess = CarRecognizer.Guess(make: make, model: name, year: year,
                                         body: obj["body"] as? String ?? "", confidence: 0.9)
         var id = CarFacts.vehicle(from: guess)

@@ -63,7 +63,7 @@ struct GarageView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 WText(displayMake(card), size: 16, color: W.headerMake, shadow: false)
-                WText(card.title, size: 22, shadow: false)
+                WText(card.title(year: settings.showYear), size: 22, shadow: false)
                 Text(card.date.formatted(date: .abbreviated, time: .shortened))
                     .font(.caption)
                     .foregroundStyle(.secondary)

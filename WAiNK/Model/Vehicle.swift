@@ -65,10 +65,10 @@ struct VehicleCard: Codable, Identifiable, Equatable {
     var specialist: String
     var thumbnail: String?
 
-    /// "'84 REBEL"
-    var title: String {
+    /// "'84 REBEL", or just "REBEL" with the year switched off.
+    func title(year showYear: Bool = true) -> String {
         let name = model.uppercased()
-        guard year > 1885 else { return name }
+        guard showYear, year > 1885 else { return name }
         return String(format: "'%02d ", year % 100) + name
     }
 
