@@ -165,7 +165,7 @@ struct CardView: View {
                                 .resizable()
                                 .interpolation(.high)
                                 .scaledToFit()
-                                .padding(6)
+                                .padding(4) // the files carry their own even margin
                         } else {
                             Image(systemName: icon.symbol)
                                 .font(.system(size: 14, weight: .bold))
